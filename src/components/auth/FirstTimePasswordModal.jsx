@@ -1,7 +1,14 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { KeyRound, ShieldAlert, CheckCircle2, Eye, EyeOff, LoaderCircle, LogOut } from 'lucide-react';
 import Swal from 'sweetalert2';
 import { useAuth } from '../../context/AuthContext';
+import {
+  checkBiometricStatus,
+  saveBiometricCredentials,
+  shouldOfferBiometricEnrollment,
+  setDeclinedBiometricPrompt,
+  clearPendingBiometricCredentials
+} from '../../services/biometricAuth';
 
 export default function FirstTimePasswordModal() {
   const { profile, completePasswordChange, signOut } = useAuth();
@@ -10,6 +17,11 @@ export default function FirstTimePasswordModal() {
   const [showPassword, setShowPassword] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
+
+  // Descartar cualquier credencial temporal encolada en el primer login provisional
+  useEffect(() => {
+    clearPendingBiometricCredentials();
+  }, []);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -63,24 +75,66 @@ export default function FirstTimePasswordModal() {
         // ignorar
       }
 
-      // Mostrar mensaje de aprobado con SweetAlert2
-      await Swal.fire({
-        title: '¡Contraseña actualizada!',
-        text: 'Tu contraseña personal ha sido establecida correctamente. Por favor, inicia sesión con tu nueva contraseña.',
-        icon: 'success',
-        confirmButtonText: 'Ir al inicio de sesión',
-        timer: 3500,
-        timerProgressBar: true,
-        allowOutsideClick: false,
-        allowEscapeKey: false,
-        customClass: {
-          popup: 'dark-swal',
-          title: 'dark-swal-title',
-          htmlContainer: 'dark-swal-content',
-          confirmButton: 'dark-swal-confirm'
-        },
-        buttonsStyling: false
-      });
+      // Consultar disponibilidad biométrica para vincular con la nueva contraseña definitiva
+      const bioStatus = await checkBiometricStatus();
+      if (bioStatus.hasCredentials && userIdentifier && profile?.role) {
+        await saveBiometricCredentials({
+          role: profile.role,
+          identifier: userIdentifier,
+          password: newPassword
+        });
+      }
+
+      if (shouldOfferBiometricEnrollment(bioStatus) && userIdentifier && profile?.role) {
+        const askBio = await Swal.fire({
+          title: '¡Contraseña actualizada!',
+          text: '¿Deseas activar el ingreso con huella dactilar para entrar automáticamente en tus próximos inicios de sesión?',
+          icon: 'success',
+          showCancelButton: true,
+          confirmButtonText: 'Activar huella',
+          cancelButtonText: 'Ahora no',
+          allowOutsideClick: false,
+          allowEscapeKey: false,
+          customClass: {
+            popup: 'dark-swal',
+            title: 'dark-swal-title',
+            htmlContainer: 'dark-swal-content',
+            confirmButton: 'primary-btn dark-swal-confirm',
+            cancelButton: 'dark-swal-cancel'
+          },
+          buttonsStyling: false
+        });
+
+        if (askBio.isConfirmed) {
+          await saveBiometricCredentials({
+            role: profile.role,
+            identifier: userIdentifier,
+            password: newPassword
+          });
+        } else if (askBio.dismiss === Swal.DismissReason.cancel) {
+          setDeclinedBiometricPrompt(true);
+        }
+      } else {
+        // Mostrar mensaje de aprobado con SweetAlert2
+        await Swal.fire({
+          title: '¡Contraseña actualizada!',
+          text: 'Tu contraseña personal ha sido establecida correctamente. Por favor, inicia sesión con tu nueva contraseña.',
+          icon: 'success',
+          confirmButtonText: 'Ir al inicio de sesión',
+          timer: 3500,
+          timerProgressBar: true,
+          allowOutsideClick: false,
+          allowEscapeKey: false,
+          customClass: {
+            popup: 'dark-swal',
+            title: 'dark-swal-title',
+            htmlContainer: 'dark-swal-content',
+            confirmButton: 'primary-btn dark-swal-confirm',
+            cancelButton: 'dark-swal-cancel'
+          },
+          buttonsStyling: false
+        });
+      }
 
       // Redirigir al panel de login cerrando la sesión actual
       await signOut();

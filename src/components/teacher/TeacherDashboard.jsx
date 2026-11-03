@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { useApp } from '../../context/AppContext';
 import {
   Calendar,
@@ -6,6 +6,7 @@ import {
   Plus,
   Clock,
   ChevronRight,
+  ChevronDown,
   ClipboardCheck,
   X,
   Users,
@@ -19,9 +20,51 @@ import TeacherGradingModal from './TeacherGradingModal';
 import TeacherAppealModal from './TeacherAppealModal';
 import TeacherAppealsView from './TeacherAppealsView';
 import { APPEAL_STATUS } from '../../utils/appealsStorage';
+import useHorarios from '../../hooks/useHorarios';
 
 const dayNamesSpanish = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
 const card = 'bg-white rounded-[var(--radius-md)] border border-slate-200 shadow-[var(--shadow-sm)] p-5';
+
+/**
+ * Normaliza la nomenclatura del salón evitando duplicidades (ej: "7° A - Séptimo").
+ */
+function formatSalonLabel(salon) {
+  if (!salon) return '';
+  if (!salon.gradeNum) return salon.gradeName || 'Salón';
+
+  const section = (salon.section || '').trim();
+  let baseName = (salon.gradeName || '').trim();
+  if (section && baseName.toLowerCase().endsWith(section.toLowerCase())) {
+    baseName = baseName.slice(0, -section.length).trim();
+  }
+
+  const gradePrefix = `${salon.gradeNum}° ${section}`.trim();
+  return baseName ? `${gradePrefix} - ${baseName}` : gradePrefix;
+}
+
+/**
+ * Formatea fechas de entrega en formato legible en español (ej: "16 de oct, 2026").
+ */
+function formatTaskDueDate(dateStr) {
+  if (!dateStr) return 'Sin fecha límite';
+  try {
+    const [yearStr, monthStr, dayStr] = String(dateStr).split('-');
+    const year = parseInt(yearStr, 10);
+    const month = parseInt(monthStr, 10) - 1;
+    const day = parseInt(dayStr, 10);
+
+    if (isNaN(year) || isNaN(month) || isNaN(day)) {
+      const parsed = new Date(dateStr);
+      if (isNaN(parsed.getTime())) return dateStr;
+      return parsed.toLocaleDateString('es-ES', { day: 'numeric', month: 'short', year: 'numeric' });
+    }
+
+    const months = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+    return `${day} de ${months[month]}, ${year}`;
+  } catch {
+    return dateStr;
+  }
+}
 
 export default function TeacherDashboard() {
   const {
@@ -63,6 +106,11 @@ export default function TeacherDashboard() {
     if (setTeacherSection) setTeacherSection(tab);
   };
 
+  const teacherIdToFilter = activeTeacher?.id || activeTeacherId;
+  const { schedule: teacherWeeklySchedule } = useHorarios({
+    docenteId: teacherIdToFilter
+  });
+
   // Deep-linking directo desde notificaciones de apelación para el docente
   useEffect(() => {
     if (!activeDeepLink) return;
@@ -94,6 +142,30 @@ export default function TeacherDashboard() {
   const [showAttendanceModal, setShowAttendanceModal] = useState(false);
   const [showNewTaskModal, setShowNewTaskModal] = useState(false);
   const [gradingTaskId, setGradingTaskId] = useState(null);
+
+  // Selector desplegable de materias en la cabecera activa
+  const [subjectDropdownOpen, setSubjectDropdownOpen] = useState(false);
+  const subjectDropdownRef = useRef(null);
+
+  useEffect(() => {
+    if (!subjectDropdownOpen) return;
+    const handleClickOutside = (event) => {
+      if (subjectDropdownRef.current && !subjectDropdownRef.current.contains(event.target)) {
+        setSubjectDropdownOpen(false);
+      }
+    };
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') {
+        setSubjectDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [subjectDropdownOpen]);
 
   // Contador de apelaciones pendientes para el badge
   const pendingAppealsCount = useMemo(() => {
@@ -231,13 +303,13 @@ export default function TeacherDashboard() {
   const courseStudents = useMemo(() => {
     if (!currentGradingTask) return [];
     return students.filter(s => s.gradeId === currentGradingTask.gradeId);
-  }, [students, currentGradingTask]);
+  }, [students, currentGradingTask?.gradeId]);
 
   // Alumnos de la clase actualmente seleccionada
   const currentClassStudents = useMemo(() => {
     if (!currentClass) return [];
     return students.filter(s => s.gradeId === currentClass.gradeId);
-  }, [students, currentClass]);
+  }, [students, currentClass?.gradeId]);
 
   // Manejo de crear tarea: permanece en la vista general del curso/materia sin abrir automáticamente el modal de calificación
   const handleCreateTask = async (taskPayload) => {
@@ -278,81 +350,66 @@ export default function TeacherDashboard() {
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-5 gap-4 items-start">
-            {schedule.length === 0 ? (
-              <div className="md:col-span-5 bg-slate-50/70 rounded-3xl border border-slate-200/70 p-8 text-center text-slate-500 text-sm">
-                Aún no hay un horario registrado en el sistema para esta institución.
-              </div>
-            ) : (
-              schedule.map((dayPlan) => {
-                const isCurrentDay = dayPlan.day.toLowerCase() === todayName.toLowerCase();
-                const teacherId = String(activeTeacher?.id || '');
-                const teacherName = (activeTeacher?.name || '').toLowerCase().trim();
+            {teacherWeeklySchedule.map((dayPlan) => {
+              const isCurrentDay = dayPlan.day.toLowerCase() === todayName.toLowerCase();
+              const teacherPeriods = dayPlan.periods || [];
 
-                // Filtro estricto: mostrar únicamente las clases y franjas asignadas a este docente
-                const teacherPeriods = (dayPlan.periods || []).filter((period) => {
-                  if (period.isBreak) return false;
-                  const matchId = period.teacherId && String(period.teacherId) === teacherId;
-                  const matchName = period.teacher && period.teacher.toLowerCase().includes(teacherName);
-                  return matchId || matchName;
-                });
-
-                return (
-                  <div
-                    key={dayPlan.day}
-                    className={`rounded-3xl transition-all duration-200 text-left ${isCurrentDay
-                      ? 'bg-purple-50/90 border-2 border-purple-500 shadow-lg shadow-purple-200/50 p-5 ring-4 ring-purple-100 md:-translate-y-1'
-                      : 'bg-slate-50/70 border border-slate-200/70 p-4 opacity-85 hover:opacity-100'
-                      }`}
-                  >
-                    {/* Cabecera del día */}
-                    <div className="flex items-center justify-between pb-2 mb-3 border-b border-purple-200/60">
-                      <span
-                        className={`font-black text-sm uppercase tracking-wide ${isCurrentDay ? 'text-purple-900 text-base' : 'text-slate-600'
-                          }`}
-                      >
-                        {dayPlan.day}
+              return (
+                <div
+                  key={dayPlan.day}
+                  className={`rounded-3xl transition-all duration-200 text-left ${isCurrentDay
+                    ? 'bg-purple-50/90 border-2 border-purple-500 shadow-lg shadow-purple-200/50 p-5 ring-4 ring-purple-100 md:-translate-y-1'
+                    : 'bg-slate-50/70 border border-slate-200/70 p-4 opacity-85 hover:opacity-100'
+                    }`}
+                >
+                  {/* Cabecera del día */}
+                  <div className="flex items-center justify-between pb-2 mb-3 border-b border-purple-200/60">
+                    <span
+                      className={`font-black text-sm uppercase tracking-wide ${isCurrentDay ? 'text-purple-900 text-base' : 'text-slate-600'
+                        }`}
+                    >
+                      {dayPlan.day}
+                    </span>
+                    {isCurrentDay && (
+                      <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-purple-600 text-white shadow-xs">
+                        HOY
                       </span>
-                      {isCurrentDay && (
-                        <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-purple-600 text-white shadow-xs">
-                          HOY
-                        </span>
-                      )}
-                    </div>
-
-                    {/* Clases asignadas al docente */}
-                    <div className="space-y-3">
-                      {teacherPeriods.length === 0 ? (
-                        <div className="p-4 rounded-2xl bg-white/70 border border-slate-200/70 text-center text-xs text-slate-400 font-medium">
-                          Sin clases este día
-                        </div>
-                      ) : (
-                        teacherPeriods.map((period, idx) => (
-                          <div
-                            key={idx}
-                            className="p-3.5 rounded-2xl border bg-white border-purple-200/80 shadow-xs space-y-1"
-                          >
-                            <span className="text-[10px] font-mono text-purple-700 font-extrabold block">
-                              {period.time}
-                            </span>
-                            <h5 className="font-extrabold text-xs text-slate-800 leading-snug">
-                              {period.subject}
-                            </h5>
-                            <div className="text-[11px] font-semibold text-slate-600">
-                              {period.courseName || 'Curso'} {period.room ? `• ${period.room}` : ''}
-                            </div>
-                            {period.topic && (
-                              <p className="text-[11px] text-slate-500 line-clamp-2">
-                                {period.topic}
-                              </p>
-                            )}
-                          </div>
-                        ))
-                      )}
-                    </div>
+                    )}
                   </div>
-                );
-              })
-            )}
+
+                  {/* Clases asignadas al docente */}
+                  <div className="space-y-3">
+                    {teacherPeriods.length === 0 ? (
+                      <div className="p-4 rounded-2xl bg-white/70 border border-slate-200/70 text-center text-xs text-slate-400 font-medium">
+                        Sin clases este día
+                      </div>
+                    ) : (
+                      teacherPeriods.map((period, idx) => (
+                        <div
+                          key={period.id || idx}
+                          className="p-3.5 rounded-2xl border bg-white border-purple-200/80 shadow-xs space-y-1"
+                        >
+                          <span className="text-[10px] font-mono text-purple-700 font-extrabold block">
+                            {period.time}
+                          </span>
+                          <h5 className="font-extrabold text-xs text-slate-800 leading-snug">
+                            {period.subject || period.subjectName}
+                          </h5>
+                          <div className="text-[11px] font-semibold text-slate-600">
+                            {period.courseName || 'Curso'} {period.room ? `• ${period.room}` : ''}
+                          </div>
+                          {period.topic && (
+                            <p className="text-[11px] text-slate-500 line-clamp-2">
+                              {period.topic}
+                            </p>
+                          )}
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </div>
       )}
@@ -361,34 +418,31 @@ export default function TeacherDashboard() {
       {/* VISTA 2: NAVEGACIÓN Y GESTIÓN DE CLASES / TAREAS */}
       {/* ============================================================ */}
       {activeTab === 'classes' && (
-        <div className="space-y-6 text-left">
+        <div className="space-y-3.5 sm:space-y-4 text-left">
           {/* ============================================================ */}
-          {/* NIVEL 1: SALONES / CURSOS ASIGNADOS */}
+          {/* NIVEL 1: SALONES ASIGNADOS (FICHAS COMPACTAS Y HORIZONTALES) */}
           {/* ============================================================ */}
-          <section className={card}>
-            <div className="flex items-end justify-between gap-3 mb-4">
-              <div>
-                <h3 className="text-base font-black text-slate-900 flex items-center gap-2">
-                  <Building2 className="w-4 h-4 text-purple-600" />
-                  Salones Asignados
-                </h3>
-
-              </div>
-              <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-purple-50 text-purple-800 border border-purple-200 shrink-0">
+          <section className="bg-white rounded-2xl border border-slate-200/80 p-3 sm:p-3.5 shadow-2xs">
+            <div className="flex items-center justify-between gap-3 mb-2.5">
+              <h3 className="text-xs sm:text-sm font-extrabold uppercase tracking-wide text-slate-700 flex items-center gap-1.5">
+                <Building2 className="w-4 h-4 text-purple-600" />
+                <span>Salones Asignados</span>
+              </h3>
+              <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-purple-50 text-purple-700 border border-purple-200/70 shrink-0">
                 {assignedSalones.length} {assignedSalones.length === 1 ? 'salón' : 'salones'}
               </span>
             </div>
 
             {assignedSalones.length === 0 ? (
-              <div className="text-center py-10 px-4 bg-slate-50/70 rounded-2xl border border-dashed border-slate-200">
-                <BookOpen className="w-10 h-10 text-purple-400 mx-auto mb-2 opacity-50" />
+              <div className="text-center py-6 px-4 bg-slate-50/70 rounded-xl border border-dashed border-slate-200">
+                <BookOpen className="w-8 h-8 text-purple-400 mx-auto mb-1.5 opacity-50" />
                 <h4 className="text-sm font-bold text-slate-800">No tienes salones asignados</h4>
-                <p className="text-xs text-slate-500 max-w-md mx-auto mt-1">
+                <p className="text-xs text-slate-500 max-w-md mx-auto mt-0.5">
                   Aún no tienes salones o asignaturas asociadas en el sistema para este período escolar. Comunícate con la coordinación académica.
                 </p>
               </div>
             ) : (
-              <div className="flex flex-wrap gap-3">
+              <div className="flex flex-wrap gap-2.5 sm:gap-3">
                 {assignedSalones.map((salon) => {
                   const isSelected = activeSalón?.gradeId === salon.gradeId;
                   const subjectsCount = salon.subjects.length;
@@ -400,38 +454,39 @@ export default function TeacherDashboard() {
                         setSelectedGradeId(salon.gradeId);
                         setSelectedSubjectId(salon.subjects[0]?.subjectId || null);
                       }}
-                      className={`text-left p-3.5 rounded-2xl border transition-all cursor-pointer group flex flex-col justify-between relative w-36 sm:w-40 aspect-square shrink-0 ${isSelected
-                        ? 'border-purple-600 ring-3 ring-purple-200/80 bg-gradient-to-br from-purple-50/70 via-white to-purple-50/30 shadow-md'
-                        : 'border-slate-200 bg-white hover:border-purple-300 hover:bg-purple-50/20 shadow-2xs hover:shadow-xs'
+                      className={`text-left px-3.5 py-2.5 rounded-xl border transition-all cursor-pointer group flex items-center justify-between gap-3 relative min-w-[210px] sm:min-w-[230px] flex-1 sm:flex-initial max-w-sm ${isSelected
+                          ? 'border-purple-600 ring-2 ring-purple-200/90 bg-gradient-to-r from-purple-50/90 via-white to-purple-50/40 shadow-xs'
+                          : 'border-slate-200 bg-white hover:border-purple-300 hover:bg-purple-50/20 shadow-2xs hover:shadow-xs'
                         }`}
                     >
-                      {isSelected && (
-                        <div className="absolute top-2.5 right-2.5 flex items-center justify-center w-5 h-5 rounded-full bg-purple-600 text-white shadow-xs">
-                          <Check className="w-3 h-3 stroke-[3]" />
-                        </div>
-                      )}
-                      <div>
-                        <div className="pr-5">
-                          <span className={`text-lg sm:text-xl font-black block leading-tight ${isSelected ? 'text-purple-950' : 'text-slate-900 group-hover:text-purple-700'}`}>
-                            {salon.gradeNum ? `${salon.gradeNum}° ${salon.section || ''}` : salon.gradeName}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className={`text-sm font-black truncate leading-tight ${isSelected ? 'text-purple-950' : 'text-slate-900 group-hover:text-purple-800'
+                              }`}
+                          >
+                            {formatSalonLabel(salon)}
                           </span>
-                          <span className="text-[11px] font-semibold text-slate-400 block truncate mt-0.5">
-                            {salon.gradeName}
+                          {isSelected && (
+                            <span className="flex items-center justify-center w-4 h-4 rounded-full bg-purple-600 text-white shrink-0 shadow-2xs">
+                              <Check className="w-2.5 h-2.5 stroke-[3]" />
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1.5 mt-1 text-xs text-slate-500 font-medium">
+                          <span className="text-purple-700 font-bold shrink-0">
+                            {subjectsCount} {subjectsCount === 1 ? 'materia' : 'materias'}
+                          </span>
+                          <span className="text-slate-300">•</span>
+                          <span className="flex items-center gap-1 text-slate-600 shrink-0">
+                            <Users className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                            <span>{salon.studentsCount}</span>
+                          </span>
+                          <span className="text-slate-300">•</span>
+                          <span className="text-slate-600 truncate">
+                            {salon.salon}
                           </span>
                         </div>
-                        <p className="mt-1.5 text-xs text-purple-700 font-bold">
-                          {subjectsCount} {subjectsCount === 1 ? 'materia' : 'materias'}
-                        </p>
-                      </div>
-
-                      <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500">
-                        <span className="flex items-center gap-1 font-medium text-slate-600">
-                          <Users className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                          <span>{salon.studentsCount}</span>
-                        </span>
-                        <span className="font-semibold text-slate-700 truncate text-[10px] sm:text-[11px]">
-                          {salon.salon}
-                        </span>
                       </div>
                     </button>
                   );
@@ -441,80 +496,132 @@ export default function TeacherDashboard() {
           </section>
 
           {/* ============================================================ */}
-          {/* NIVEL 2: MATERIAS ESPECÍFICAS DEL SALÓN SELECCIONADO */}
+          {/* CABECERA UNIFICADA DE LA MATERIA ACTIVA Y LISTADO DE TAREAS */}
           {/* ============================================================ */}
-          {activeSalón && activeSalón.subjects.length > 0 && (
-            <section className="p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-purple-50/70 via-indigo-50/40 to-white border border-purple-200/90 shadow-2xs space-y-3 animate-in fade-in slide-in-from-top-1 duration-150">
-              <div className="flex items-center justify-between gap-2 flex-wrap">
-                <div className="flex items-center gap-2">
-                  <BookOpen className="w-4 h-4 text-purple-700" />
-                  <h4 className="text-sm font-extrabold text-slate-900">
-                    Materias a las que das clases en {activeSalón.gradeNum ? `${activeSalón.gradeNum}° ${activeSalón.section || ''}` : activeSalón.gradeName}:
-                  </h4>
-                </div>
-
-              </div>
-
-              <div className="flex items-center gap-2.5 flex-wrap">
-                {activeSalón.subjects.map((subj) => {
-                  const isSubjSelected = activeSubject?.subjectId === subj.subjectId;
-                  return (
-                    <button
-                      key={subj.subjectId}
-                      type="button"
-                      onClick={() => setSelectedSubjectId(subj.subjectId)}
-                      className={`inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${isSubjSelected
-                        ? 'bg-purple-600 text-white shadow-sm ring-2 ring-purple-300 active:scale-95'
-                        : 'bg-white text-slate-700 border border-slate-200 hover:border-purple-300 hover:bg-purple-50/50 shadow-2xs'
-                        }`}
-                    >
-                      <BookOpen className={`w-3.5 h-3.5 ${isSubjSelected ? 'text-white' : 'text-purple-600'}`} />
-                      <span>{subj.subjectName}</span>
-                      {subj.isToday && (
-                        <span className={`text-[9px] font-black uppercase px-1.5 py-0.2 rounded-full ${isSubjSelected ? 'bg-purple-800 text-purple-100' : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                          }`}>
-                          Hoy
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            </section>
-          )}
-
-          {/* SECCIÓN: DETALLE DE CLASE SELECCIONADA Y TAREAS */}
           {currentClass && (
-            <div className="space-y-4 animate-in fade-in slide-in-from-top-2 duration-150">
-              {/* Barra de Título y Acciones de la Clase Activa */}
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 sm:p-5 rounded-2xl bg-white border border-slate-200 shadow-2xs">
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
+            <div className="space-y-3.5 sm:space-y-4 animate-in fade-in slide-in-from-top-2 duration-150">
+              {/* Barra de Título, Selector Desplegable de Materia y Acciones */}
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 p-3.5 sm:p-4 rounded-2xl bg-white border border-slate-200/80 shadow-2xs">
+                {/* Lado izquierdo: Selector continuo acoplado de materia con badge integrado */}
+                <div ref={subjectDropdownRef} className="relative w-full sm:w-auto min-w-[280px] sm:min-w-[340px] md:min-w-[380px] min-w-0">
+                  {activeSalón && activeSalón.subjects.length > 1 ? (
+                    <>
+                      {/* Botón principal disparador */}
+                      <button
+                        type="button"
+                        onClick={() => setSubjectDropdownOpen(prev => !prev)}
+                        aria-expanded={subjectDropdownOpen}
+                        aria-haspopup="menu"
+                        aria-label="Cambiar materia de la clase activa"
+                        className={`group w-full flex items-center justify-between gap-3 px-3.5 py-2.5 sm:px-4 sm:py-3 bg-white border border-purple-200/80 text-left transition-all cursor-pointer focus:outline-none focus:ring-2 focus:ring-purple-500/20 ${
+                          subjectDropdownOpen
+                            ? 'rounded-t-2xl rounded-b-none border-b-0 relative z-50'
+                            : 'rounded-2xl hover:border-purple-300 shadow-2xs hover:shadow-xs'
+                        }`}
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="w-8 h-8 rounded-lg bg-purple-50 text-purple-700 flex items-center justify-center shrink-0 border border-purple-200/60 shadow-2xs">
+                            <BookOpen className="w-4 h-4" />
+                          </div>
+                          <span className="text-xl sm:text-2xl font-bold text-slate-900 group-hover:text-purple-950 transition-colors tracking-tight truncate">
+                            {currentClass.subjectName}
+                          </span>
+                          {activeSubject?.isToday && (
+                            <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 shrink-0">
+                              Hoy
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="bg-purple-50 text-purple-700 text-xs font-semibold px-2 py-0.5 rounded-full border border-purple-200/60 shrink-0">
+                            {classTasks.length} {classTasks.length === 1 ? 'tarea' : 'tareas'}
+                          </span>
+                          <ChevronDown
+                            className={`w-4 h-4 text-slate-400 group-hover:text-purple-700 transition-transform duration-200 shrink-0 ${
+                              subjectDropdownOpen ? 'rotate-180 text-purple-600' : ''
+                            }`}
+                            aria-hidden="true"
+                          />
+                        </div>
+                      </button>
 
-                    <h4 className="font-black text-slate-900 text-base sm:text-lg truncate">
-                      {currentClass.subjectName}
-                    </h4>
-                  </div>
-                  <p className="text-xs text-slate-500 mt-1">
-                    {classTasks.length} {classTasks.length === 1 ? 'tarea registrada' : 'tareas registradas'} • {currentClassStudents.length} alumnos inscritos
-                  </p>
+                      {/* Menú acoplado y pegado directamente a la base del botón */}
+                      {subjectDropdownOpen && (
+                        <div
+                          role="menu"
+                          aria-orientation="vertical"
+                          aria-label="Materias secundarias del salón"
+                          className="absolute left-0 top-full -mt-px w-full bg-white border border-purple-200/80 border-t border-t-slate-100 rounded-b-2xl shadow-2xl shadow-slate-300/40 z-50 overflow-hidden divide-y divide-slate-100 animate-in fade-in duration-150"
+                        >
+                          {activeSalón.subjects
+                            .filter((subj) => subj.subjectId !== activeSubject?.subjectId)
+                            .map((subj) => (
+                              <button
+                                key={subj.subjectId}
+                                role="menuitem"
+                                type="button"
+                                onClick={() => {
+                                  setSelectedSubjectId(subj.subjectId);
+                                  setSubjectDropdownOpen(false);
+                                }}
+                                className="group/item w-full flex items-center justify-between gap-3 px-3.5 py-2.5 sm:px-4 sm:py-3 text-left hover:bg-purple-50/60 transition-colors cursor-pointer focus:outline-none focus:bg-purple-50/60"
+                              >
+                                <div className="flex items-center gap-3 min-w-0">
+                                  <div className="w-8 h-8 rounded-lg bg-slate-100 text-slate-500 group-hover/item:bg-purple-100 group-hover/item:text-purple-700 flex items-center justify-center shrink-0 border border-slate-200/60 group-hover/item:border-purple-200/60 transition-colors shadow-2xs">
+                                    <BookOpen className="w-4 h-4" />
+                                  </div>
+                                  <span className="text-xl sm:text-2xl font-bold text-slate-800 group-hover/item:text-purple-950 transition-colors tracking-tight truncate">
+                                    {subj.subjectName}
+                                  </span>
+                                  {subj.isToday && (
+                                    <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 shrink-0">
+                                      Hoy
+                                    </span>
+                                  )}
+                                </div>
+                              </button>
+                            ))}
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <div className="w-full flex items-center justify-between gap-3 px-3.5 py-2.5 sm:px-4 sm:py-3 rounded-2xl bg-white border border-purple-200/80 shadow-2xs text-left">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-8 h-8 rounded-lg bg-purple-50 text-purple-700 flex items-center justify-center shrink-0 border border-purple-200/60 shadow-2xs">
+                          <BookOpen className="w-4 h-4" />
+                        </div>
+                        <h3 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight truncate">
+                          {currentClass.subjectName}
+                        </h3>
+                        {activeSubject?.isToday && (
+                          <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 shrink-0">
+                            Hoy
+                          </span>
+                        )}
+                      </div>
+                      <span className="bg-purple-50 text-purple-700 text-xs font-semibold px-2 py-0.5 rounded-full border border-purple-200/60 shrink-0">
+                        {classTasks.length} {classTasks.length === 1 ? 'tarea' : 'tareas'}
+                      </span>
+                    </div>
+                  )}
                 </div>
 
-                <div className="flex items-center gap-2 self-start sm:self-auto shrink-0 flex-wrap">
+                {/* Lado derecho: Acciones principales */}
+                <div className="flex items-center gap-2 shrink-0 flex-wrap">
                   <button
                     type="button"
                     onClick={() => setShowAttendanceModal(true)}
-                    className="inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl bg-white border border-purple-200 text-purple-700 text-xs font-bold hover:bg-purple-50 transition-colors cursor-pointer shadow-2xs active:scale-[0.99]"
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-white border border-purple-200 text-purple-700 text-xs font-bold hover:bg-purple-50 transition-colors cursor-pointer shadow-2xs active:scale-[0.99]"
                   >
-                    <ClipboardCheck className="w-4 h-4 text-purple-600" />
+                    <ClipboardCheck className="w-3.5 h-3.5 text-purple-600" />
                     <span>Tomar Asistencia</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => setShowNewTaskModal(true)}
-                    className="inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl bg-purple-600 text-white text-xs font-bold hover:bg-purple-700 transition-colors cursor-pointer shadow-xs active:scale-[0.99]"
+                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-purple-600 text-white text-xs font-bold hover:bg-purple-700 transition-colors cursor-pointer shadow-xs active:scale-[0.99]"
                   >
-                    <Plus className="w-4 h-4" />
+                    <Plus className="w-3.5 h-3.5" />
                     <span>Nueva tarea</span>
                   </button>
                 </div>
@@ -522,8 +629,8 @@ export default function TeacherDashboard() {
 
               {/* Grid de Tareas de la Clase */}
               {classTasks.length === 0 ? (
-                <div className={`${card} text-center py-12 space-y-3`}>
-                  <BookOpen className="w-10 h-10 text-purple-300 mx-auto" />
+                <div className={`${card} text-center py-10 space-y-3`}>
+                  <BookOpen className="w-9 h-9 text-purple-300 mx-auto" />
                   <p className="text-slate-700 text-sm font-bold">
                     Aún no hay tareas creadas para {currentClass.subjectName} ({currentClass.gradeName}).
                   </p>
@@ -533,63 +640,84 @@ export default function TeacherDashboard() {
                   <button
                     type="button"
                     onClick={() => setShowNewTaskModal(true)}
-                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-purple-600 text-white font-bold text-xs shadow-xs hover:bg-purple-700 cursor-pointer transition-all active:scale-95"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-purple-600 text-white font-bold text-xs shadow-xs hover:bg-purple-700 cursor-pointer transition-all active:scale-95"
                   >
                     <Plus className="w-4 h-4" />
                     Crear la primera tarea
                   </button>
                 </div>
               ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 sm:gap-3.5">
                   {classTasks.map((task) => {
                     const gradedCount = Object.keys(task.studentGrades || {}).filter(
                       (k) => task.studentGrades[k].score !== null && task.studentGrades[k].score !== undefined
                     ).length;
-                    const isFullyNotified = task.status === 'Calificada y Notificada';
+                    const isFullyNotified = task.status === 'Calificada y Notificada' || task.status === 'notified';
+                    const isGraded = isFullyNotified || task.status === 'Calificada' || task.status === 'graded' || gradedCount > 0;
+
+                    const statusLabel = isGraded
+                      ? (isFullyNotified ? 'Calificada y notificada' : 'Calificada')
+                      : 'Sin calificar';
+                    const statusBadgeClass = isGraded
+                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200/80'
+                      : 'bg-amber-50 text-amber-800 border-amber-200/80';
+                    const actionLabel = isGraded ? 'Ver calificaciones' : 'Calificar alumnos';
 
                     return (
                       <div
                         key={task.id}
+                        role="button"
+                        tabIndex={0}
                         onClick={() => setGradingTaskId(task.id)}
-                        className="bg-white p-5 rounded-3xl border border-slate-200/90 shadow-2xs hover:border-purple-400 hover:shadow-md transition-all duration-150 cursor-pointer group text-left space-y-3"
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setGradingTaskId(task.id);
+                          }
+                        }}
+                        className="bg-white p-3.5 sm:p-4 rounded-2xl border border-slate-200/80 shadow-2xs hover:border-purple-300 hover:shadow-xs transition-all duration-200 cursor-pointer group text-left flex flex-col h-full justify-between focus:outline-none focus:ring-2 focus:ring-purple-500/20"
                       >
-                        <div className="flex items-start justify-between gap-2">
-                          <span
-                            className={`text-[10px] font-black px-2.5 py-0.5 rounded-full shrink-0 ${isFullyNotified
-                              ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                              : 'bg-amber-50 text-amber-800 border border-amber-200'
-                              }`}
-                          >
-                            {task.status}
-                          </span>
+                        <div className="space-y-2">
+                          {/* Cabecera: Estado y fecha de vencimiento */}
+                          <div className="flex items-start justify-between gap-2">
+                            <span
+                              className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full shrink-0 border ${statusBadgeClass}`}
+                            >
+                              {statusLabel}
+                            </span>
 
-                          <span className="text-xs font-mono text-slate-500 flex items-center gap-1 font-medium">
-                            <Clock className="w-3.5 h-3.5 text-slate-400" />
-                            Límite: {task.dueDate || 'Sin fecha'}
-                          </span>
+                            <span className="text-xs text-slate-500 flex items-center gap-1.5 font-medium">
+                              <Clock className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+                              <span>{task.dueDate ? `Vence el ${formatTaskDueDate(task.dueDate)}` : 'Sin fecha límite'}</span>
+                            </span>
+                          </div>
+
+                          {/* Bloque central: Título y descripción secundaria */}
+                          <div className="min-h-[44px] flex flex-col justify-center">
+                            <h4 className="text-sm sm:text-base font-semibold text-slate-900 group-hover:text-purple-900 transition-colors tracking-tight line-clamp-1">
+                              {task.title}
+                            </h4>
+                            {task.description && (
+                              <p className="text-xs text-slate-500 mt-1 line-clamp-2 leading-relaxed">
+                                {task.description}
+                              </p>
+                            )}
+                          </div>
                         </div>
 
-                        <div>
-                          <h4 className="text-base font-black text-slate-900 group-hover:text-purple-900 transition-colors tracking-tight">
-                            {task.title}
-                          </h4>
-                          {task.description && (
-                            <p className="text-xs text-slate-500 mt-1 line-clamp-2">
-                              {task.description}
-                            </p>
+                        {/* Pie de tarjeta: Enlace de acción alineado con jerarquía visual */}
+                        <div className="mt-auto pt-3 border-t border-slate-100 flex items-center justify-end text-xs">
+                          {isGraded ? (
+                            <span className="text-slate-500 font-medium flex items-center gap-1 group-hover:text-slate-800 group-hover:translate-x-0.5 transition-all">
+                              <span>Ver calificaciones</span>
+                              <ChevronRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-slate-600 transition-colors" aria-hidden="true" />
+                            </span>
+                          ) : (
+                            <span className="text-purple-700 font-semibold flex items-center gap-1 group-hover:text-purple-900 group-hover:translate-x-0.5 transition-all">
+                              <span>Calificar alumnos</span>
+                              <ChevronRight className="w-3.5 h-3.5 text-purple-600 group-hover:text-purple-800 transition-colors" aria-hidden="true" />
+                            </span>
                           )}
-                        </div>
-
-                        <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
-                          <span className="text-slate-600 font-medium">
-                            Calificados:{' '}
-                            <strong className="text-purple-700 font-black">
-                              {gradedCount} / {currentClass.studentsCount}
-                            </strong>
-                          </span>
-                          <span className="text-purple-700 font-bold flex items-center gap-1 group-hover:translate-x-0.5 transition-transform">
-                            Calificar alumnos <ChevronRight className="w-4 h-4" />
-                          </span>
                         </div>
                       </div>
                     );

@@ -235,9 +235,9 @@ export default function StudentEnrollmentModal({ isOpen, onClose, onEnrolled }) 
       <div className="relative w-full max-w-3xl my-auto bg-white rounded-3xl shadow-2xl border border-purple-100/90 overflow-hidden flex flex-col max-h-[92vh]">
         
         {/* Encabezado */}
-        <div className="px-5 sm:px-7 py-4 sm:py-5 border-b border-purple-100/80 bg-gradient-to-r from-purple-50/70 to-white flex items-center justify-between shrink-0">
+        <div className="px-5 sm:px-7 py-4 sm:py-5 border-b border-gray-100 bg-white flex items-center justify-between shrink-0">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-purple-600 text-white flex items-center justify-center shadow-xs shadow-purple-600/30">
+            <div className="w-10 h-10 rounded-2xl bg-slate-100 border border-slate-200/80 text-slate-700 flex items-center justify-center">
               <UserPlus className="w-5 h-5" />
             </div>
             <div>

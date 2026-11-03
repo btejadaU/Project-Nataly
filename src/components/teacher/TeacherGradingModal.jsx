@@ -55,9 +55,21 @@ export default function TeacherGradingModal({
   const [notificationSuccess, setNotificationSuccess] = useState({});
   const cachedProfiles = useMemo(() => getCachedProfiles(), [isOpen]);
 
+  // Ref para controlar que la inicialización del borrador ocurra solo al abrir el modal o cambiar de tarea
+  const initializedTaskIdRef = React.useRef(null);
+
   // Inicializar estado borrador cuando se abre la tarea
   useEffect(() => {
-    if (isOpen && task) {
+    if (!isOpen) {
+      initializedTaskIdRef.current = null;
+      return;
+    }
+
+    if (!task) return;
+
+    // Solo inicializar desde cero si es una tarea nueva o si el modal se acaba de abrir
+    if (initializedTaskIdRef.current !== task.id) {
+      initializedTaskIdRef.current = task.id;
       const initial = {};
       courseStudents.forEach((student) => {
         const grade = task.studentGrades?.[student.id];
@@ -65,7 +77,7 @@ export default function TeacherGradingModal({
 
         if (grade?.letterGrade) {
           initialScore = grade.letterGrade;
-        } else if (grade?.score !== null && grade?.score !== undefined) {
+        } else if (grade?.score !== null && grade?.score !== undefined && grade?.score !== '') {
           if (isLetterScale) {
             const num = parseFloat(grade.score);
             if (!isNaN(num)) {
@@ -78,9 +90,11 @@ export default function TeacherGradingModal({
               initialScore = String(grade.score).toUpperCase();
             }
           } else if (isZeroHundred) {
-            initialScore = String(Math.round(grade.score));
+            const num = parseFloat(grade.score);
+            initialScore = !isNaN(num) ? String(Math.round(num)) : '';
           } else {
-            initialScore = Number(grade.score).toFixed(1);
+            const num = parseFloat(grade.score);
+            initialScore = !isNaN(num) ? num.toFixed(1) : '';
           }
         }
 
@@ -97,6 +111,56 @@ export default function TeacherGradingModal({
       setIsResending({});
       setReSubmittedStudents({});
       setNotificationSuccess({});
+    } else {
+      // Si la lista de estudiantes cambia mientras el modal está abierto para la misma tarea,
+      // solo incorporamos estudiantes faltantes sin pisar jamás las notas que el docente ya escribió.
+      setDraftGrades((prev) => {
+        let hasMissing = false;
+        courseStudents.forEach((student) => {
+          if (!prev[student.id]) {
+            hasMissing = true;
+          }
+        });
+        if (!hasMissing) return prev;
+
+        const next = { ...prev };
+        courseStudents.forEach((student) => {
+          if (!next[student.id]) {
+            const grade = task.studentGrades?.[student.id];
+            let initialScore = '';
+            if (grade?.letterGrade) {
+              initialScore = grade.letterGrade;
+            } else if (grade?.score !== null && grade?.score !== undefined && grade?.score !== '') {
+              if (isLetterScale) {
+                const num = parseFloat(grade.score);
+                if (!isNaN(num)) {
+                  if (num >= 4.5) initialScore = 'A';
+                  else if (num >= 3.5) initialScore = 'B';
+                  else if (num >= 3.0) initialScore = 'C';
+                  else if (num >= 2.0) initialScore = 'D';
+                  else initialScore = 'F';
+                } else {
+                  initialScore = String(grade.score).toUpperCase();
+                }
+              } else if (isZeroHundred) {
+                const num = parseFloat(grade.score);
+                initialScore = !isNaN(num) ? String(Math.round(num)) : '';
+              } else {
+                const num = parseFloat(grade.score);
+                initialScore = !isNaN(num) ? num.toFixed(1) : '';
+              }
+            }
+            next[student.id] = {
+              score: initialScore,
+              teacherNote: grade?.teacherNote || '',
+              isNotified: grade?.isNotified || false,
+              notifiedAt: grade?.notifiedAt || null,
+              isRead: grade?.isRead || false
+            };
+          }
+        });
+        return next;
+      });
     }
   }, [isOpen, task?.id, courseStudents, isLetterScale, isZeroHundred]);
 
@@ -253,11 +317,12 @@ export default function TeacherGradingModal({
     // Escala 0.0 a 5.0
     const normalized = String(rawValue).replace(',', '.');
     const num = parseFloat(normalized);
-    if (isNaN(num) || num < 0 || num > 5.0) {
+    if (isNaN(num)) {
       handleScoreChange(studentId, '');
       return;
     }
-    handleScoreChange(studentId, num.toFixed(1));
+    const clamped = Math.min(5.0, Math.max(0, num));
+    handleScoreChange(studentId, clamped.toFixed(1));
   };
 
   const handleTeacherNoteChange = (studentId, note) => {
@@ -443,7 +508,7 @@ export default function TeacherGradingModal({
         aria-labelledby="grading-modal-title"
       >
         {/* Cabecera del Menú de Calificación */}
-        <div className="p-4 sm:p-6 border-b border-purple-100 flex items-start justify-between gap-3 bg-gradient-to-r from-purple-50/80 via-indigo-50/40 to-white">
+        <div className="p-4 sm:p-6 border-b border-gray-100 flex items-start justify-between gap-3 bg-white shrink-0">
           <div className="min-w-0">
             {isTaskBatchSaved && (
               <div className="mb-1.5">
@@ -461,10 +526,10 @@ export default function TeacherGradingModal({
           <button
             type="button"
             onClick={onClose}
-            className="rounded-xl p-2 text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer shrink-0"
+            className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-500 hover:text-slate-700 transition-colors cursor-pointer shrink-0"
             aria-label="Cerrar ventana de calificaciones"
           >
-            <X className="w-5 h-5" />
+            <X className="w-4 h-4" />
           </button>
         </div>
 

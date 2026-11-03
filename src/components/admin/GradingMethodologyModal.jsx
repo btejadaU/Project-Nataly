@@ -66,13 +66,18 @@ export default function GradingMethodologyModal({ isOpen, onClose }) {
   const { gradingSettings, saveGradingSettings } = useApp();
   const modalTitleId = useId();
 
-  const [selectedFormat, setSelectedFormat] = useState('one_five');
-  const [passingValue, setPassingValue] = useState(3.0);
+  const initialFormat = gradingSettings?.format || 'one_five';
+  const [selectedFormat, setSelectedFormat] = useState(initialFormat);
+  const [passingValue, setPassingValue] = useState(
+    gradingSettings?.passingValue ?? (initialFormat === 'zero_hundred' ? 60 : 3.0)
+  );
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
+  const [prevSyncState, setPrevSyncState] = useState({ isOpen, gradingSettings });
 
-  // Sincronizar estado cuando el modal se abre
-  useEffect(() => {
+  // Sincronizar estado cuando el modal se abre o cambia la configuración
+  if (prevSyncState.isOpen !== isOpen || prevSyncState.gradingSettings !== gradingSettings) {
+    setPrevSyncState({ isOpen, gradingSettings });
     if (isOpen) {
       const currentFormat = gradingSettings?.format || 'one_five';
       const currentPassing = gradingSettings?.passingValue ?? (currentFormat === 'zero_hundred' ? 60 : 3.0);
@@ -80,7 +85,7 @@ export default function GradingMethodologyModal({ isOpen, onClose }) {
       setPassingValue(currentPassing);
       setErrorMessage('');
     }
-  }, [isOpen, gradingSettings]);
+  }
 
   // Manejo de tecla Escape
   useEffect(() => {
@@ -172,9 +177,9 @@ export default function GradingMethodologyModal({ isOpen, onClose }) {
         onClick={(e) => e.stopPropagation()}
       >
         {/* Encabezado del Modal */}
-        <div className="px-5 sm:px-7 py-4 sm:py-5 border-b border-purple-100/80 bg-gradient-to-r from-purple-50/80 via-indigo-50/40 to-white flex items-center justify-between shrink-0">
+        <div className="px-5 sm:px-7 py-4 sm:py-5 border-b border-gray-100 bg-white flex items-center justify-between shrink-0">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-purple-600 text-white flex items-center justify-center shadow-xs shadow-purple-600/30">
+            <div className="w-10 h-10 rounded-2xl bg-slate-100 border border-slate-200/80 text-slate-700 flex items-center justify-center">
               <SlidersHorizontal className="w-5 h-5" />
             </div>
             <div>
@@ -189,10 +194,10 @@ export default function GradingMethodologyModal({ isOpen, onClose }) {
           <button
             type="button"
             onClick={onClose}
-            className="p-2 rounded-xl text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer"
+            className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-500 hover:text-slate-700 transition-colors cursor-pointer"
             aria-label="Cerrar modal"
           >
-            <X className="w-5 h-5" />
+            <X className="w-4 h-4" />
           </button>
         </div>
 

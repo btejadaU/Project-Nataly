@@ -1,14 +1,27 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useApp } from '../context/AppContext';
 import Header from './Header';
-import { Award, BookOpen, Building2, CalendarDays, ClipboardList, LayoutDashboard, Scale, X } from 'lucide-react';
+import { useScrollLock } from '../utils/useScrollLock';
+import {
+  Award,
+  BookOpen,
+  Building2,
+  CalendarDays,
+  LayoutDashboard,
+  Scale,
+  X,
+  Briefcase,
+  Users
+} from 'lucide-react';
 import { roleLabel } from '../utils/formatters';
-
 const navigation = {
   admin: [
-    { label: 'Resumen', icon: LayoutDashboard },
-    { label: 'Salones y cursos', icon: Building2 },
-    { label: 'Estudiantes', icon: ClipboardList }
+    { label: 'Panel Principal', icon: LayoutDashboard, section: 'hub', path: '/admin' },
+    { label: 'Salones y Cursos', icon: Building2, section: 'salones', path: '/admin/salones' },
+    { label: 'Plan de Estudios', icon: BookOpen, section: 'plan-estudios', path: '/admin/plan-estudios' },
+    { label: 'Asignación Académica', icon: Briefcase, section: 'gestion-academica', path: '/admin/gestion-academica' },
+    { label: 'Horario Escolar', icon: CalendarDays, section: 'horarios', path: '/admin/horarios' },
+    { label: 'Comunidad Familiar', icon: Users, section: 'familia', path: '/admin/familia' }
   ],
   teacher: [
     { label: 'Mis Clases', icon: BookOpen, path: '/docente/clases' },
@@ -22,12 +35,52 @@ const navigation = {
 };
 
 export default function AppShell({ children }) {
-  const { currentRole, guardianSection, setGuardianSection, teacherSection, setTeacherSection } = useApp();
+  const {
+    currentRole,
+    guardianSection,
+    setGuardianSection,
+    teacherSection,
+    setTeacherSection,
+    adminSection,
+    navigateAdmin
+  } = useApp();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const items = navigation[currentRole] || [];
 
-  const handleNavigation = (label, path) => {
-    if (currentRole === 'guardian') {
+  const isDismissingRef = useRef(false);
+  const dismissTimerRef = useRef(null);
+
+  const closeSidebar = (event) => {
+    if (event) {
+      if (typeof event.stopPropagation === 'function') {
+        event.stopPropagation();
+      }
+      if (typeof event.stopImmediatePropagation === 'function') {
+        event.stopImmediatePropagation();
+      }
+      if (event.cancelable && typeof event.preventDefault === 'function') {
+        event.preventDefault();
+      }
+    }
+
+    // Activar escudo global durante 400ms para interceptar y aniquilar cualquier ghost-click en móvil
+    isDismissingRef.current = true;
+    if (dismissTimerRef.current) {
+      clearTimeout(dismissTimerRef.current);
+    }
+    dismissTimerRef.current = setTimeout(() => {
+      isDismissingRef.current = false;
+    }, 400);
+
+    setSidebarOpen(false);
+  };
+
+  const handleNavigation = (label, path, section) => {
+    if (currentRole === 'admin') {
+      if (navigateAdmin) {
+        navigateAdmin(section || 'hub');
+      }
+    } else if (currentRole === 'guardian') {
       setGuardianSection(label === 'Notas' ? 'grades' : 'schedule');
     } else if (currentRole === 'teacher') {
       if (label === 'Mis Clases' || label === 'Tus clases') {
@@ -47,7 +100,7 @@ export default function AppShell({ children }) {
         }
       }
     }
-    setSidebarOpen(false);
+    closeSidebar();
   };
 
   useEffect(() => {
@@ -63,52 +116,171 @@ export default function AppShell({ children }) {
     return () => window.removeEventListener('popstate', handlePopState);
   }, [currentRole, setTeacherSection]);
 
+  // Escudo global permanente en fase de captura para devorar clics fantasma que el SO móvil despacha tras touchend
+  useEffect(() => {
+    const killGhostEvents = (e) => {
+      if (isDismissingRef.current) {
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        if (e.cancelable && typeof e.preventDefault === 'function') {
+          e.preventDefault();
+        }
+      }
+    };
+
+    window.addEventListener('click', killGhostEvents, true);
+    window.addEventListener('pointerup', killGhostEvents, true);
+    window.addEventListener('touchend', killGhostEvents, true);
+
+    return () => {
+      window.removeEventListener('click', killGhostEvents, true);
+      window.removeEventListener('pointerup', killGhostEvents, true);
+      window.removeEventListener('touchend', killGhostEvents, true);
+      if (dismissTimerRef.current) {
+        clearTimeout(dismissTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Bloquear el scroll del fondo mientras esté visible el drawer lateral
+  useScrollLock(sidebarOpen);
+
+  // Cierre con la tecla Escape y registro del botón/gesto Atrás de Android
   useEffect(() => {
     if (!sidebarOpen) return;
 
     const handleKeyDown = (e) => {
       if (e.key === 'Escape') {
-        setSidebarOpen(false);
+        closeSidebar(e);
       }
     };
 
-    const originalOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
     window.addEventListener('keydown', handleKeyDown);
-
     return () => {
-      document.body.style.overflow = originalOverflow;
       window.removeEventListener('keydown', handleKeyDown);
     };
   }, [sidebarOpen]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+
+    window.__handleAndroidBackButton = () => {
+      // 1. Si hay un modal, drawer o dropdown abierto (scroll bloqueado), disparar Escape para cerrarlo
+      if (
+        sidebarOpen ||
+        document.body.classList.contains('modal-open-scroll-locked')
+      ) {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        return true;
+      }
+
+      // 2. Si hay un modal de SweetAlert2 visible (y no es bloqueante de actualización obligatoria), cerrarlo
+      const swalContainer = document.querySelector('.swal2-container');
+      if (swalContainer) {
+        const cancelBtn = swalContainer.querySelector('.swal2-cancel');
+        if (cancelBtn && getComputedStyle(cancelBtn).display !== 'none') {
+          cancelBtn.click();
+          return true;
+        }
+        return true; // Consumir el botón atrás en modales bloqueantes para no cerrar la app
+      }
+
+      // 3. Si está en una sub-sección del panel, volver a la sección principal del rol
+      if (currentRole === 'admin' && adminSection && adminSection !== 'hub') {
+        if (navigateAdmin) navigateAdmin('hub');
+        return true;
+      }
+      if (currentRole === 'teacher' && teacherSection && teacherSection !== 'classes') {
+        setTeacherSection('classes');
+        return true;
+      }
+      if (currentRole === 'guardian' && guardianSection && guardianSection !== 'grades') {
+        setGuardianSection('grades');
+        return true;
+      }
+
+      // 4. Si ya está en la pantalla raíz sin modales, permitir que Android minimice la app
+      return false;
+    };
+
+    return () => {
+      delete window.__handleAndroidBackButton;
+    };
+  }, [
+    sidebarOpen,
+    currentRole,
+    adminSection,
+    navigateAdmin,
+    teacherSection,
+    setTeacherSection,
+    guardianSection,
+    setGuardianSection
+  ]);
+
+  const isFullWidth = currentRole === 'admin' && adminSection === 'horarios';
 
   return (
     <div className="min-h-screen bg-[var(--color-canvas)] text-slate-900 flex flex-col font-sans">
       <Header onMenuClick={() => setSidebarOpen(value => !value)} />
       <div className="flex flex-1 w-full">
+        {/* Backdrop / Overlay para interceptar interacciones y bloquear toques accidentales al fondo */}
+        {sidebarOpen && (
+          <div
+            className="fixed inset-0 w-screen h-screen z-40 bg-black/40 backdrop-blur-xs transition-opacity animate-in fade-in duration-200 select-none touch-none"
+            onClick={closeSidebar}
+            onTouchStart={(e) => {
+              e.stopPropagation();
+            }}
+            onTouchEnd={(e) => {
+              if (e.cancelable) e.preventDefault();
+              e.stopPropagation();
+              closeSidebar(e);
+            }}
+            onTouchCancel={(e) => {
+              e.stopPropagation();
+              closeSidebar(e);
+            }}
+            onPointerDown={(e) => {
+              e.stopPropagation();
+            }}
+            role="presentation"
+            aria-hidden="true"
+          />
+        )}
+
         <aside
           onClick={(e) => e.stopPropagation()}
-          className={`fixed inset-y-0 left-0 z-50 w-64 bg-white border-r border-slate-200/80 pt-20 transition-transform duration-200 shadow-xl lg:shadow-none ${
+          onTouchStart={(e) => e.stopPropagation()}
+          onPointerDown={(e) => e.stopPropagation()}
+          className={`fixed inset-y-0 left-0 z-50 w-72 bg-white border-r border-slate-200/80 pt-20 transition-transform duration-200 shadow-2xl flex flex-col select-text touch-auto ${
             sidebarOpen ? 'translate-x-0' : '-translate-x-full'
           }`}
+          aria-label="Navegación lateral"
+          aria-hidden={!sidebarOpen}
         >
-          <div className="px-4 pb-4 flex justify-end">
+          <div className="px-4 pb-4 flex justify-end shrink-0">
             <button
               type="button"
-              onClick={() => setSidebarOpen(false)}
+              onClick={closeSidebar}
               className="p-2 text-slate-500 hover:text-slate-800 hover:bg-slate-100 rounded-xl transition-colors cursor-pointer"
               aria-label="Cerrar navegación"
             >
               <X className="w-5 h-5" />
             </button>
           </div>
-          <div className="px-4 mb-5">
+          <div className="px-4 mb-4 shrink-0">
             <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-slate-500">Espacio de trabajo</p>
-            <p className="mt-1 text-sm font-bold text-slate-900">{roleLabel(currentRole)}</p>
+            <p className="mt-0.5 text-sm font-bold text-slate-900">{roleLabel(currentRole)}</p>
           </div>
-          <nav className="px-3 space-y-1" aria-label="Navegación principal">
-            {items.map(({ label, icon: Icon, path }) => {
+          <nav className="px-3 space-y-1 overflow-y-auto overscroll-contain flex-1 max-h-[calc(100vh-140px)] touch-pan-y" aria-label="Navegación principal">
+            {items.map(({ label, icon: Icon, path, section }) => {
               const active =
+                (currentRole === 'admin' && (
+                  adminSection === section ||
+                  (section === 'plan-estudios' && (adminSection === 'materias' || adminSection === 'metodologia')) ||
+                  (section === 'gestion-academica' && (adminSection === 'carga-academica' || adminSection === 'profesores')) ||
+                  (section === 'familia' && (adminSection === 'estudiantes' || adminSection === 'acudientes'))
+                )) ||
                 (currentRole === 'guardian' && ((label === 'Notas' && guardianSection === 'grades') || (label === 'Horario semanal' && guardianSection === 'schedule'))) ||
                 (currentRole === 'teacher' && (
                   ((label === 'Mis Clases' || label === 'Tus clases') && teacherSection === 'classes') ||
@@ -119,39 +291,21 @@ export default function AppShell({ children }) {
                 <button
                   key={label}
                   type="button"
-                  onClick={() => handleNavigation(label, path)}
+                  onClick={() => handleNavigation(label, path, section)}
                   className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-[var(--radius-sm)] text-sm font-semibold text-left transition-colors cursor-pointer ${
                     active ? 'bg-[var(--color-primary-soft)] text-[var(--color-primary-strong)]' : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
                   }`}
                 >
-                  <Icon className="w-4 h-4" />
-                  {label}
+                  <Icon className="w-4 h-4 shrink-0" />
+                  <span className="truncate">{label}</span>
                 </button>
               );
             })}
           </nav>
         </aside>
-        {sidebarOpen && (
-          <div
-            className="fixed inset-0 z-40 bg-slate-950/40 backdrop-blur-xs lg:hidden transition-opacity select-none touch-none"
-            onClick={(e) => {
-              e.stopPropagation();
-              setSidebarOpen(false);
-            }}
-            onTouchStart={(e) => e.stopPropagation()}
-            onTouchEnd={(e) => {
-              if (e.target === e.currentTarget) {
-                if (e.cancelable) e.preventDefault();
-                e.stopPropagation();
-                setSidebarOpen(false);
-              }
-            }}
-            role="presentation"
-            aria-hidden="true"
-          />
-        )}
+
         <main className="flex-1 min-w-0">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-8">{children}</div>
+          <div className={`${isFullWidth ? 'w-full px-2 sm:px-4 lg:px-6' : 'max-w-7xl mx-auto px-4 sm:px-6 lg:px-8'} py-5 sm:py-8`}>{children}</div>
         </main>
       </div>
     </div>

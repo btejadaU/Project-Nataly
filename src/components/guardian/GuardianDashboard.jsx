@@ -23,10 +23,25 @@ import GradeAppealBadge from '../common/GradeAppealBadge';
 import GuardianAppealModal from './GuardianAppealModal';
 import GuardianAppealResolutionModal from './GuardianAppealResolutionModal';
 import { APPEAL_STATUS } from '../../utils/appealsStorage';
+import useHorarios from '../../hooks/useHorarios';
 
 const hasScore = score => score !== null && score !== undefined;
-const card = 'bg-white rounded-[var(--radius-md)] border border-slate-200 shadow-[var(--shadow-sm)] p-5';
-const kpiCard = 'bg-white rounded-[var(--radius-md)] border border-slate-200 shadow-[var(--shadow-sm)] p-3 sm:p-5 flex flex-col justify-between';
+const card = 'bg-white rounded-2xl border border-slate-200/80 shadow-xs p-5';
+const kpiCard = 'bg-white rounded-2xl border border-slate-200/90 shadow-xs p-4 sm:p-5 flex flex-col justify-between hover:border-purple-300 hover:shadow-md transition-all cursor-pointer group';
+
+function formatTaskDueDate(dateStr) {
+  if (!dateStr) return 'Sin fecha';
+  const match = String(dateStr).trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (match) {
+    const [, year, month, day] = match;
+    const months = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+    const monthIndex = parseInt(month, 10) - 1;
+    if (monthIndex >= 0 && monthIndex < 12) {
+      return `${parseInt(day, 10)} de ${months[monthIndex]}, ${year}`;
+    }
+  }
+  return dateStr;
+}
 
 export default function GuardianDashboard() {
   const {
@@ -57,6 +72,10 @@ export default function GuardianDashboard() {
   const [viewingResolutionAppeal, setViewingResolutionAppeal] = useState(null);
 
   const studentId = activeStudent?.id;
+  const studentCourseId = activeStudent?.gradeId || activeStudent?.class_group_id || activeStudent?.curso_id;
+  const { schedule: studentSchedule } = useHorarios({
+    cursoId: studentCourseId
+  });
 
   // Solo las tareas del curso del estudiante, con su calificación individual.
   const studentTasks = useMemo(() => {
@@ -127,16 +146,21 @@ export default function GuardianDashboard() {
     };
   }, [studentAttendances]);
 
-  if (!activeStudent) {
-    return (
-      <div className={`${card} text-sm text-slate-600`}>
-        No hay estudiantes vinculados a esta cuenta. Comuníquese con la coordinación del colegio.
-      </div>
-    );
-  }
+  const attendanceColor = useMemo(() => {
+    if (attendanceStats.hasRecurrentTardies) return 'text-amber-600';
+    if (attendanceStats.percentageNum >= 90) return 'text-emerald-600';
+    if (attendanceStats.percentageNum >= 80) return 'text-amber-600';
+    return 'text-rose-600';
+  }, [attendanceStats.hasRecurrentTardies, attendanceStats.percentageNum]);
 
-  const pendingTasks = studentTasks.filter(task => !hasScore(task.studentGrade?.score)).slice(0, 4);
-  const pendingSignatures = studentTasks.filter(task => task.studentGrade?.isNotified && !task.studentGrade?.isRead);
+  const averageColor = useMemo(() => {
+    if (averageScore === '—') return 'text-slate-800';
+    const num = Number(averageScore);
+    const attentionThreshold = gradingSettings?.format === 'zero_hundred' ? passingScore + 15 : passingScore + 0.8;
+    if (num < passingScore) return 'text-rose-600';
+    if (num < attentionThreshold) return 'text-amber-600';
+    return 'text-emerald-600';
+  }, [averageScore, passingScore, gradingSettings?.format]);
 
   // Deep-linking inteligente desde notificaciones
   useEffect(() => {
@@ -180,7 +204,18 @@ export default function GuardianDashboard() {
       }
       clearDeepLink();
     }
-  }, [activeDeepLink, studentTasks, tasks, clearDeepLink]);
+  }, [activeDeepLink, studentTasks, tasks, clearDeepLink, studentId]);
+
+  if (!activeStudent) {
+    return (
+      <div className={`${card} text-sm text-slate-600`}>
+        No hay estudiantes vinculados a esta cuenta. Comuníquese con la coordinación del colegio.
+      </div>
+    );
+  }
+
+  const pendingTasks = studentTasks.filter(task => !hasScore(task.studentGrade?.score)).slice(0, 4);
+  const pendingSignatures = studentTasks.filter(task => task.studentGrade?.isNotified && !task.studentGrade?.isRead);
 
   const handleConfirmSignature = async taskId => {
     await confirmReadNotification(taskId, studentId);
@@ -243,38 +278,41 @@ export default function GuardianDashboard() {
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-5 gap-4 items-start">
-          {schedule.length === 0 && (
-            <div className={`md:col-span-5 ${card} text-center py-10 text-slate-500 text-sm`}>
-              Aún no hay un horario registrado para este grado escolar.
-            </div>
-          )}
-
-          {schedule.map(dayPlan => (
+          {studentSchedule.map(dayPlan => (
             <div key={dayPlan.day} className="rounded-3xl bg-slate-50/70 border border-slate-200/70 p-4 shadow-xs">
               <div className="pb-2 mb-3 border-b border-purple-200/60 font-black text-sm uppercase tracking-wide text-slate-600">
                 {dayPlan.day}
               </div>
               <div className="space-y-2.5">
-                {dayPlan.periods.map((period, idx) =>
-                  period.isBreak ? (
-                    <div
-                      key={idx}
-                      className="p-2 bg-amber-50 rounded-xl text-center border border-amber-100 text-[10px] font-bold text-amber-800"
-                    >
-                      ☕ {period.label}
-                    </div>
-                  ) : (
-                    <div key={idx} className="p-3 rounded-2xl border bg-white/95 border-slate-200/70 shadow-2xs space-y-1">
-                      <span className="text-[10px] font-mono text-slate-500 block font-bold">{period.time}</span>
-                      <h5 className="font-bold text-xs text-slate-800 leading-snug flex items-center gap-1">
-                        <BookOpen className="w-3 h-3 text-purple-600 shrink-0" />
-                        {period.subject}
-                      </h5>
-                      {period.teacherName && (
-                        <p className="text-[10px] text-slate-500 font-medium">Docente: {period.teacherName}</p>
-                      )}
-                      {period.topic && <p className="text-[11px] text-slate-600 line-clamp-2">{period.topic}</p>}
-                    </div>
+                {dayPlan.periods.length === 0 ? (
+                  <div className="p-4 rounded-2xl bg-white/70 border border-slate-200/70 text-center text-xs text-slate-400 font-medium">
+                    Sin clases programadas
+                  </div>
+                ) : (
+                  dayPlan.periods.map((period, idx) =>
+                    period.isBreak ? (
+                      <div
+                        key={period.id || idx}
+                        className="p-2 bg-amber-50 rounded-xl text-center border border-amber-100 text-[10px] font-bold text-amber-800"
+                      >
+                        ☕ {period.label || 'Receso escolar'}
+                      </div>
+                    ) : (
+                      <div key={period.id || idx} className="p-3 rounded-2xl border bg-white/95 border-slate-200/70 shadow-2xs space-y-1">
+                        <span className="text-[10px] font-mono text-purple-700 block font-bold">{period.time}</span>
+                        <h5 className="font-bold text-xs text-slate-800 leading-snug flex items-center gap-1">
+                          <BookOpen className="w-3 h-3 text-purple-600 shrink-0" />
+                          {period.subject || period.subjectName}
+                        </h5>
+                        {(period.teacherName || period.teacher) && (
+                          <p className="text-[10px] text-slate-500 font-medium">Docente: {period.teacherName || period.teacher}</p>
+                        )}
+                        {period.room && (
+                          <p className="text-[10px] text-slate-400 font-medium">Aula: {period.room}</p>
+                        )}
+                        {period.topic && <p className="text-[11px] text-slate-600 line-clamp-2">{period.topic}</p>}
+                      </div>
+                    )
                   )
                 )}
               </div>
@@ -289,15 +327,15 @@ export default function GuardianDashboard() {
   return (
     <div className="space-y-6 animate-in fade-in duration-150">
       {/* Header del estudiante */}
-      <div className="pb-2 border-b border-purple-100/70">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="w-2.5 h-2.5 rounded-full bg-fuchsia-600 shrink-0"></span>
-          <h2 className="text-lg sm:text-2xl font-black text-slate-800 tracking-tight break-words">
+      <div className="pb-3 border-b border-slate-200/80">
+        <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
+          <h2 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
             Seguimiento Escolar: {activeStudent.name}
           </h2>
-          <span className="text-xs font-semibold text-slate-600 shrink-0">Grado {activeStudent.gradeName}</span>
+          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-700 border border-slate-200/80 shrink-0">
+            Grado {activeStudent.gradeName}
+          </span>
         </div>
-
       </div>
 
       {/* Firmas / Lecturas pendientes */}
@@ -399,11 +437,11 @@ export default function GuardianDashboard() {
         </section>
       )}
 
-      {/* BLOQUES DE MÉTRICAS HORIZONTALES SIMPLIFICADOS */}
-      <div className="grid grid-cols-2 gap-2.5 sm:gap-4">
-        {/* TARJETA ASISTENCIA (MINIMALISTA: TÍTULO, PORCENTAJE Y CALENDARIO >) */}
+      {/* BLOQUES DE MÉTRICAS HORIZONTALES (KPIs: ASISTENCIA Y PROMEDIO) */}
+      <div className="grid grid-cols-2 gap-3 sm:gap-4">
+        {/* TARJETA ASISTENCIA */}
         <section
-          className={`${kpiCard} cursor-pointer transition-all hover:border-purple-300 hover:shadow-md group`}
+          className={kpiCard}
           onClick={() => setShowAttendanceCalendar(true)}
           role="button"
           tabIndex={0}
@@ -416,35 +454,29 @@ export default function GuardianDashboard() {
           aria-label="Ver calendario interactivo de asistencia"
         >
           <div className="flex items-center justify-between">
-            <h3 className="text-xs sm:text-base font-black text-slate-900 flex items-center gap-1.5 sm:gap-2">
+            <h3 className="text-xs sm:text-base font-bold text-slate-900 flex items-center gap-1.5 sm:gap-2">
               <Calendar className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-purple-600 shrink-0" />
               <span>Asistencia</span>
             </h3>
           </div>
 
-          <div className="my-2 sm:my-3">
-            <strong
-              className={`text-2xl sm:text-4xl font-black ${attendanceStats.hasRecurrentTardies
-                ? 'text-amber-600'
-                : attendanceStats.percentageNum < 85
-                  ? 'text-rose-700'
-                  : 'text-emerald-700'
-                }`}
-            >
+          <div className="my-2.5 sm:my-3">
+            <strong className={`text-2xl sm:text-4xl font-black tracking-tight ${attendanceColor}`}>
               {attendanceStats.percentage}
             </strong>
           </div>
 
-          <div className="flex items-center justify-between pt-1 border-t border-slate-100/80">
-            <span className="text-[11px] sm:text-xs font-semibold text-purple-700 group-hover:underline inline-flex items-center gap-0.5">
-              calendario <ChevronRight className="w-3 h-3 text-purple-600" />
+          <div className="flex items-center justify-between pt-2 border-t border-slate-100">
+            <span className="text-xs font-semibold text-purple-700 group-hover:text-purple-900 inline-flex items-center gap-1 transition-colors">
+              Ver calendario
+              <ChevronRight className="w-3.5 h-3.5 text-purple-600 group-hover:translate-x-0.5 transition-transform" />
             </span>
           </div>
         </section>
 
-        {/* TARJETA PROMEDIO (MINIMALISTA Y CLIQUEABLE: ABRE HISTORIAL GLOBAL DE TODAS LAS NOTAS) */}
+        {/* TARJETA PROMEDIO */}
         <section
-          className={`${kpiCard} cursor-pointer transition-all hover:border-purple-300 hover:shadow-md group`}
+          className={kpiCard}
           onClick={() => setShowAllGradesModal(true)}
           role="button"
           tabIndex={0}
@@ -457,71 +489,75 @@ export default function GuardianDashboard() {
           aria-label="Ver consolidado de notas de todas las materias"
         >
           <div className="flex items-center justify-between">
-            <h3 className="text-xs sm:text-base font-black text-slate-900 flex items-center gap-1.5 sm:gap-2">
+            <h3 className="text-xs sm:text-base font-bold text-slate-900 flex items-center gap-1.5 sm:gap-2">
               <BookOpen className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-purple-600 shrink-0" />
               <span>Promedio</span>
             </h3>
           </div>
 
-          <div className="my-2 sm:my-3 flex items-baseline gap-1 sm:gap-1.5">
-            <strong
-              className={`text-2xl sm:text-4xl font-black ${averageScore !== '—' && Number(averageScore) < passingScore ? 'text-rose-700' : 'text-emerald-700'
-                }`}
-            >
+          <div className="my-2.5 sm:my-3 flex items-baseline gap-1.5 sm:gap-2">
+            <strong className={`text-2xl sm:text-4xl font-black tracking-tight ${averageColor}`}>
               {averageScore}
             </strong>
-            <span className="text-[11px] sm:text-xs text-slate-500 font-semibold">
+            <span className="text-xs sm:text-sm text-slate-600 font-medium">
               sobre {gradingSettings?.format === 'zero_hundred' ? '100' : '5.0'}
             </span>
           </div>
 
-          <div className="flex items-center justify-between pt-1 border-t border-slate-100/80">
-            <span className="text-[11px] sm:text-xs font-semibold text-purple-700 group-hover:underline inline-flex items-center gap-0.5">
-              todas las notas <ChevronRight className="w-3 h-3 text-purple-600" />
+          <div className="flex items-center justify-between pt-2 border-t border-slate-100">
+            <span className="text-xs font-semibold text-purple-700 group-hover:text-purple-900 inline-flex items-center gap-1 transition-colors">
+              Ver todas las notas
+              <ChevronRight className="w-3.5 h-3.5 text-purple-600 group-hover:translate-x-0.5 transition-transform" />
             </span>
           </div>
         </section>
       </div>
 
       {/* TAREAS PENDIENTES CON MODAL DE DETALLE INTERACTIVO */}
-      <section className={card}>
-        <div className="flex items-center justify-between mb-4">
+      <section className="bg-white rounded-2xl border border-slate-200/80 p-5 sm:p-6 shadow-xs space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 pb-1">
           <div>
             <h3 className="text-base font-black text-slate-900">Tareas pendientes</h3>
-            <p className="text-xs text-slate-500">Haz clic en cualquier tarea para ver la descripción completa y detalles</p>
+            <p className="text-xs text-slate-500 font-medium">
+              Haz clic en cualquier tarea para ver la descripción completa y detalles
+            </p>
           </div>
-          <span className="text-xs text-slate-600">{pluralize(pendingTasks.length, 'entrega')}</span>
+          <span className="text-xs font-semibold text-slate-600 bg-slate-100 px-2.5 py-0.5 rounded-full border border-slate-200/70 self-start sm:self-auto">
+            {pluralize(pendingTasks.length, 'entrega')}
+          </span>
         </div>
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 sm:gap-3.5">
           {pendingTasks.length ? (
             pendingTasks.map(task => (
               <button
                 type="button"
                 key={task.id}
                 onClick={() => setSelectedTaskForDetail(task)}
-                className="p-3.5 rounded-[var(--radius-sm)] border border-slate-200 bg-white hover:border-purple-400 hover:bg-purple-50/20 text-left transition-all cursor-pointer flex flex-col justify-between group shadow-2xs"
+                className="p-4 rounded-xl border border-slate-200/70 bg-slate-50/60 hover:bg-white hover:border-purple-300 hover:shadow-xs text-left transition-all duration-150 cursor-pointer flex flex-col justify-between group"
               >
                 <div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-bold text-purple-700 bg-purple-50 px-2 py-0.5 rounded-md">
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-purple-100 text-purple-800 border border-purple-200/70">
                       {task.subjectName}
                     </span>
-                    <span className="text-[10px] font-semibold text-slate-400 group-hover:text-purple-600 flex items-center gap-0.5">
-                      Ver detalle <ChevronRight className="w-3 h-3" />
+                    <span className="text-xs font-semibold text-slate-500 group-hover:text-purple-700 flex items-center gap-0.5 transition-colors">
+                      Ver detalle
+                      <ChevronRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-purple-600 group-hover:translate-x-0.5 transition-transform" />
                     </span>
                   </div>
-                  <p className="text-sm font-bold text-slate-800 mt-2 group-hover:text-purple-900 leading-snug">
+                  <h4 className="text-sm font-bold text-slate-900 group-hover:text-purple-900 leading-snug">
                     {task.title}
-                  </p>
+                  </h4>
                 </div>
-                <div className="flex items-center gap-1.5 text-xs text-slate-500 mt-3 pt-2 border-t border-slate-100">
-                  <Clock className="w-3.5 h-3.5 text-slate-400" />
-                  <span>Entrega: {task.dueDate || 'Sin fecha'}</span>
+                <div className="flex items-center gap-1.5 text-xs text-slate-500 mt-3 pt-2.5 border-t border-slate-200/60 font-medium">
+                  <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  <span>Entrega: {formatTaskDueDate(task.dueDate)}</span>
                 </div>
               </button>
             ))
           ) : (
-            <p className="text-sm text-slate-500 col-span-2 py-4 text-center">No hay entregas pendientes registradas.</p>
+            <p className="text-sm text-slate-500 col-span-2 py-6 text-center">No hay entregas pendientes registradas.</p>
           )}
         </div>
       </section>
@@ -548,8 +584,10 @@ export default function GuardianDashboard() {
         }}
         attendances={studentAttendances}
         studentName={activeStudent.name}
+        gradeName={activeStudent.gradeName}
         attendanceStats={attendanceStats}
         initialDate={initialAttendanceDate}
+        student={activeStudent}
       />
 
       {/* MODAL HISTORIAL COMPLETO DE CALIFICACIONES DE TODAS LAS MATERIAS */}

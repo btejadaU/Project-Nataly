@@ -13,6 +13,28 @@ import {
   persistAppealToSupabase,
   normalizeAppeal
 } from '../utils/appealsStorage';
+import {
+  loadLocalMasterSchedule,
+  saveLocalMasterSchedule,
+  mergeMasterSchedule,
+  normalizeScheduleBlock,
+  DAY_NUMBER_TO_NAME,
+  DAY_NAME_TO_NUMBER
+} from '../services/masterScheduleService';
+import {
+  requestMobileNotificationPermission,
+  shouldPromptNotificationPermissionForRole,
+  seedExistingAlertsAsShown,
+  dispatchNewMobileNotifications
+} from '../services/mobileNotifications';
+import {
+  checkBiometricStatus,
+  saveBiometricCredentials,
+  shouldOfferBiometricEnrollment,
+  setDeclinedBiometricPrompt,
+  consumePendingBiometricCredentials
+} from '../services/biometricAuth';
+import Swal from 'sweetalert2';
 
 const AppContext = createContext();
 
@@ -38,7 +60,9 @@ export function AppProvider({ children }) {
   const [guardians, setGuardians] = useState([]);
   const [students, setStudents] = useState([]);
   const [schedule, setSchedule] = useState([]);
-  const [rawHorarios, setRawHorarios] = useState([]);
+  const [rawHorarios, setRawHorarios] = useState(() => loadLocalMasterSchedule());
+  const rawHorariosRef = useRef(rawHorarios);
+  rawHorariosRef.current = rawHorarios;
   const [tasks, setTasks] = useState([]);
   const [teacherAssignments, setTeacherAssignments] = useState([]);
   const [inAppAlerts, setInAppAlerts] = useState([]);
@@ -61,6 +85,86 @@ export function AppProvider({ children }) {
     return 'classes';
   });
   const [gradingSettings, setGradingSettings] = useState({ format: 'one_five', passingValue: 3 });
+
+  const [adminSection, setAdminSection] = useState(() => {
+    if (typeof window !== 'undefined') {
+      const path = window.location.pathname;
+      if (path.includes('/admin/salones')) return 'salones';
+      if (path.includes('/admin/plan-estudios') || path.includes('/admin/materias')) return 'plan-estudios';
+      if (path.includes('/admin/gestion-academica') || path.includes('/admin/carga-academica') || path.includes('/admin/profesores')) return 'gestion-academica';
+      if (path.includes('/admin/horarios')) return 'horarios';
+      if (path.includes('/admin/familia') || path.includes('/admin/estudiantes') || path.includes('/admin/acudientes')) return 'familia';
+      if (path.includes('/admin/metodologia')) return 'plan-estudios';
+    }
+    return 'hub';
+  });
+
+  const navigateAdmin = useCallback((section) => {
+    setAdminSection(section);
+    if (typeof window !== 'undefined') {
+      const sectionPaths = {
+        hub: '/admin',
+        salones: '/admin/salones',
+        'plan-estudios': '/admin/plan-estudios',
+        materias: '/admin/plan-estudios',
+        'gestion-academica': '/admin/gestion-academica',
+        'carga-academica': '/admin/gestion-academica',
+        horarios: '/admin/horarios',
+        familia: '/admin/familia',
+        profesores: '/admin/gestion-academica',
+        estudiantes: '/admin/familia',
+        acudientes: '/admin/familia',
+        metodologia: '/admin/plan-estudios'
+      };
+      const target = sectionPaths[section] || '/admin';
+      if (window.location.pathname !== target) {
+        window.history.pushState(null, '', target);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (authenticatedRole === 'admin' && typeof window !== 'undefined') {
+      const sectionPaths = {
+        hub: '/admin',
+        salones: '/admin/salones',
+        'plan-estudios': '/admin/plan-estudios',
+        materias: '/admin/plan-estudios',
+        'gestion-academica': '/admin/gestion-academica',
+        'carga-academica': '/admin/gestion-academica',
+        horarios: '/admin/horarios',
+        familia: '/admin/familia',
+        profesores: '/admin/gestion-academica',
+        estudiantes: '/admin/familia',
+        acudientes: '/admin/familia',
+        metodologia: '/admin/plan-estudios'
+      };
+      const targetPath = sectionPaths[adminSection] || '/admin';
+      if (
+        window.location.pathname !== targetPath &&
+        (window.location.pathname.startsWith('/admin') || window.location.pathname === '/')
+      ) {
+        window.history.replaceState(null, '', targetPath);
+      }
+    }
+  }, [adminSection, authenticatedRole]);
+
+  useEffect(() => {
+    const handlePopState = () => {
+      if (authenticatedRole === 'admin' && typeof window !== 'undefined') {
+        const path = window.location.pathname;
+        if (path.includes('/admin/salones')) setAdminSection('salones');
+        else if (path.includes('/admin/plan-estudios') || path.includes('/admin/materias')) setAdminSection('plan-estudios');
+        else if (path.includes('/admin/gestion-academica') || path.includes('/admin/carga-academica') || path.includes('/admin/profesores')) setAdminSection('gestion-academica');
+        else if (path.includes('/admin/horarios')) setAdminSection('horarios');
+        else if (path.includes('/admin/familia') || path.includes('/admin/estudiantes') || path.includes('/admin/acudientes')) setAdminSection('familia');
+        else if (path.includes('/admin/metodologia')) setAdminSection('plan-estudios');
+        else if (path === '/admin' || path === '/') setAdminSection('hub');
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [authenticatedRole]);
 
   useEffect(() => {
     if (authenticatedRole === 'teacher' && typeof window !== 'undefined') {
@@ -200,12 +304,93 @@ export function AppProvider({ children }) {
       setAttendances(data.attendances);
       setTeacherAssignments(data.teacherAssignments);
       setSchedule(data.schedule);
-      setRawHorarios(data.rawHorarios || []);
+      const localMaster = loadLocalMasterSchedule();
+      const unifiedHorarios = mergeMasterSchedule(scheduleResult.data || [], localMaster, data.grades);
+      saveLocalMasterSchedule(unifiedHorarios);
+      setRawHorarios(unifiedHorarios);
       setTasks(data.tasks);
       setInAppAlerts(data.alerts);
+      if (shouldPromptNotificationPermissionForRole(authenticatedRole)) {
+        seedExistingAlertsAsShown(data.alerts);
+      }
       setActiveTeacherId(current => current || (authenticatedRole === 'teacher' ? profileId : data.teachers[0]?.id));
       setActiveStudentId(current => current || (authenticatedRole === 'guardian' ? data.students[0]?.id : null));
       setIsReady(true);
+
+      // Secuencia de bienvenida en el primer inicio de sesión en Android:
+      // 1. Pregunta de activación de huella dactilar (si entró con contraseña válida)
+      // 2. Permisos de notificaciones (exclusivamente para Docente y Acudiente)
+      (async () => {
+        try {
+          const pendingBio = consumePendingBiometricCredentials();
+          if (pendingBio) {
+            const bioStatus = await checkBiometricStatus();
+            if (shouldOfferBiometricEnrollment(bioStatus)) {
+              const askBio = await Swal.fire({
+                title: '¿Activar ingreso con huella dactilar?',
+                html: `
+                  <div style="display:flex;justify-content:center;margin:0.25rem 0 1rem 0;">
+                    <div style="width:3.5rem;height:3.5rem;border-radius:1rem;background:rgba(124,58,237,0.18);border:1px solid rgba(167,139,250,0.35);display:flex;align-items:center;justify-content:center;color:#a78bfa;">
+                      <svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 10a2 2 0 0 0-2 2c0 1.02-.1 2.51-.26 4"/><path d="M14 13.12c0 2.38 0 6.38-1 8.88"/><path d="M17.29 21.02c.12-.6.43-2.3.5-3.02"/><path d="M2 12a10 10 0 0 1 18-6"/><path d="M2 16h.01"/><path d="M21.8 16c.2-2 .131-5.354 0-6"/><path d="M5 19.5C5.5 18 6 15 6 12a6 6 0 0 1 .34-2"/><path d="M8.65 22c.21-.66.45-1.32.57-2"/><path d="M9 6.8a6 6 0 0 1 9 5.2v2"/></svg>
+                    </div>
+                  </div>
+                  <p style="margin:0;color:#94a3b8;font-size:0.875rem;line-height:1.55;">
+                    La próxima vez podrás iniciar sesión automáticamente solo poniendo tu huella, sin escribir la contraseña.
+                  </p>
+                `,
+                showCancelButton: true,
+                confirmButtonText: 'Activar huella',
+                cancelButtonText: 'Ahora no',
+                customClass: {
+                  popup: 'dark-swal',
+                  title: 'dark-swal-title',
+                  htmlContainer: 'dark-swal-content',
+                  confirmButton: 'primary-btn dark-swal-confirm',
+                  cancelButton: 'dark-swal-cancel'
+                },
+                buttonsStyling: false
+              });
+
+              if (askBio.isConfirmed) {
+                await saveBiometricCredentials(pendingBio);
+              } else if (askBio.dismiss === Swal.DismissReason.cancel) {
+                setDeclinedBiometricPrompt(true);
+              }
+            }
+          }
+
+          if (shouldPromptNotificationPermissionForRole(authenticatedRole)) {
+            await requestMobileNotificationPermission({
+              role: authenticatedRole,
+              userId: profileId,
+              onShowContextModal: () =>
+                Swal.fire({
+                  title: 'Mantente al día con el colegio',
+                  html: `
+                    <div style="display:flex;justify-content:center;margin:0.25rem 0 1rem 0;">
+                      <div style="width:3.5rem;height:3.5rem;border-radius:1rem;background:rgba(124,58,237,0.18);border:1px solid rgba(167,139,250,0.35);display:flex;align-items:center;justify-content:center;color:#a78bfa;">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/></svg>
+                      </div>
+                    </div>
+                    <p style="margin:0;color:#94a3b8;font-size:0.875rem;line-height:1.55;">
+                      Activa las notificaciones para recibir alertas al instante sobre nuevas calificaciones, tareas, asistencias y novedades escolares.
+                    </p>
+                  `,
+                  confirmButtonText: 'Permitir notificaciones',
+                  customClass: {
+                    popup: 'dark-swal',
+                    title: 'dark-swal-title',
+                    htmlContainer: 'dark-swal-content',
+                    confirmButton: 'primary-btn dark-swal-confirm'
+                  },
+                  buttonsStyling: false
+                })
+            });
+          }
+        } catch (err) {
+          console.warn('Error en flujo de bienvenida móvil:', err);
+        }
+      })();
     } catch (error) {
       if (!isStale()) setLoadError(error?.message || 'Error de conexión al cargar la información.');
     } finally {
@@ -296,6 +481,12 @@ export function AppProvider({ children }) {
                 readAlertIds: getReadAlertIds()
               });
           setInAppAlerts(alerts);
+          dispatchNewMobileNotifications({
+            alerts,
+            role: authenticatedRole,
+            profileId,
+            studentIds: (studentsRef.current || []).map(s => s.id)
+          });
         }
       }
 
@@ -386,12 +577,19 @@ export function AppProvider({ children }) {
     const onWindowFocus = () => {
       triggerDebouncedReload();
     };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        triggerDebouncedReload();
+      }
+    };
     window.addEventListener('focus', onWindowFocus);
+    document.addEventListener('visibilitychange', onVisibilityChange);
 
     return () => {
       supabase.removeChannel(channel);
       clearInterval(interval);
       window.removeEventListener('focus', onWindowFocus);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, [triggerDebouncedReload, loadData, authenticatedRole]);
 
@@ -1266,15 +1464,71 @@ export function AppProvider({ children }) {
     return saved;
   };
 
-  const assignTeacherToCourse = async ({ teacherId, subjectId, courseId, dayOfWeek = 1, startTime = '07:00', endTime = '08:30' }) => {
-    const { error } = await supabase.from('asignaciones_docentes').upsert({ teacher_id: teacherId, subject_id: subjectId, class_group_id: courseId }, { onConflict: 'teacher_id,subject_id,class_group_id,academic_year' });
-    if (error) throw error;
-    const { data: scheduleRow, error: scheduleError } = await supabase.from('horarios').select('id').eq('teacher_id', teacherId).eq('subject_id', subjectId).eq('class_group_id', courseId).order('id', { ascending: false }).limit(1).maybeSingle();
-    if (scheduleError) throw scheduleError;
-    if (scheduleRow) {
-      const { error: updateError } = await supabase.from('horarios').update({ day_of_week: dayOfWeek, start_time: startTime, end_time: endTime }).eq('id', scheduleRow.id);
-      if (updateError) throw updateError;
+  const assignTeacherToCourse = async ({ teacherId, subjectId, courseId }) => {
+    if (!teacherId || !subjectId || !courseId) {
+      throw new Error('Debes seleccionar el curso, la materia y el docente responsable.');
     }
+
+    if (supabase) {
+      try {
+        await supabase
+          .from('asignaciones_docentes')
+          .delete()
+          .eq('class_group_id', courseId)
+          .eq('subject_id', subjectId);
+      } catch (err) {
+        console.warn('Aviso al limpiar asignación previa:', err);
+      }
+
+      const { error } = await supabase
+        .from('asignaciones_docentes')
+        .insert({
+          teacher_id: teacherId,
+          subject_id: subjectId,
+          class_group_id: courseId
+        });
+      if (error) throw error;
+    }
+
+    setTeacherAssignments(current => {
+      const filtered = current.filter(
+        a => !(a.class_group_id === courseId && a.subject_id === subjectId)
+      );
+      return [
+        ...filtered,
+        {
+          id: crypto.randomUUID(),
+          teacher_id: teacherId,
+          subject_id: subjectId,
+          class_group_id: courseId,
+          academic_year: new Date().getFullYear()
+        }
+      ];
+    });
+
+    await loadData();
+  };
+
+  const removeAcademicAssignment = async ({ courseId, subjectId, teacherId, assignmentId }) => {
+    if (supabase) {
+      let query = supabase.from('asignaciones_docentes').delete();
+      if (assignmentId) {
+        query = query.eq('id', assignmentId);
+      } else if (courseId && subjectId) {
+        query = query.eq('class_group_id', courseId).eq('subject_id', subjectId);
+      } else {
+        throw new Error('Identificador de asignación académica no proporcionado.');
+      }
+      const { error } = await query;
+      if (error) throw error;
+    }
+
+    setTeacherAssignments(current => current.filter(a => {
+      if (assignmentId && a.id === assignmentId) return false;
+      if (courseId && subjectId && a.class_group_id === courseId && a.subject_id === subjectId) return false;
+      return true;
+    }));
+
     await loadData();
   };
 
@@ -1376,36 +1630,99 @@ export function AppProvider({ children }) {
   };
 
   const saveScheduleBlock = async (blockData, blockId = null) => {
-    const { classGroupId, subjectId, teacherId, dayOfWeek, startTime, endTime, topic } = blockData;
-    if (!classGroupId || !subjectId || !dayOfWeek || !startTime || !endTime) {
+    const {
+      classGroupId, cursoId, curso_id,
+      subjectId, materiaId, materia_id,
+      teacherId, docenteId, docente_id,
+      dayOfWeek, dia,
+      startTime, horaInicio, hora_inicio,
+      endTime, horaFin, hora_fin,
+      topic
+    } = blockData;
+
+    const resolvedCourseId = classGroupId || cursoId || curso_id;
+    const resolvedSubjectId = subjectId || materiaId || materia_id;
+    const resolvedTeacherId = teacherId || docenteId || docente_id || null;
+    const resolvedDay = Number(dayOfWeek || (dia ? DAY_NAME_TO_NUMBER[dia] : 1));
+    const resolvedStart = (startTime || horaInicio || hora_inicio || '').slice(0, 5);
+    const resolvedEnd = (endTime || horaFin || hora_fin || '').slice(0, 5);
+
+    if (!resolvedCourseId || !resolvedSubjectId || !resolvedDay || !resolvedStart || !resolvedEnd) {
       throw new Error('Faltan datos obligatorios para guardar la clase en el horario.');
     }
 
     const payload = {
-      class_group_id: classGroupId,
-      subject_id: subjectId,
-      teacher_id: teacherId || null,
-      day_of_week: Number(dayOfWeek),
-      start_time: startTime,
-      end_time: endTime,
+      class_group_id: resolvedCourseId,
+      subject_id: resolvedSubjectId,
+      teacher_id: resolvedTeacherId,
+      day_of_week: resolvedDay,
+      start_time: resolvedStart,
+      end_time: resolvedEnd,
       topic: topic || null,
       is_break: false
     };
 
-    const query = blockId
-      ? supabase.from('horarios').update(payload).eq('id', blockId)
-      : supabase.from('horarios').insert(payload);
+    const courseObj = grades.find(g => g.id === resolvedCourseId);
+    const resolvedBlockId = blockId || `sched-${resolvedCourseId}-${resolvedDay}-${resolvedStart}-${Date.now()}`;
+    const canonicalBlock = normalizeScheduleBlock({
+      id: resolvedBlockId,
+      curso_id: resolvedCourseId,
+      materia_id: resolvedSubjectId,
+      docente_id: resolvedTeacherId,
+      salon_id: courseObj?.salonId || courseObj?.salon || 'Aula',
+      dia: DAY_NUMBER_TO_NAME[resolvedDay] || 'LUNES',
+      hora_inicio: resolvedStart,
+      hora_fin: resolvedEnd,
+      topic: topic || null
+    }, grades);
 
-    const { error } = await query;
-    if (error) throw error;
-    await loadData();
+    // 1. Inmediata persistencia en Master Schedule compartido y estado reactivo
+    const currentBlocks = rawHorariosRef.current || rawHorarios || [];
+    const updatedBlocks = blockId
+      ? currentBlocks.map(b => (b.id === blockId ? canonicalBlock : b))
+      : [...currentBlocks, canonicalBlock];
+    saveLocalMasterSchedule(updatedBlocks);
+    setRawHorarios(updatedBlocks);
+
+    // 2. Persistencia en Supabase
+    if (supabase) {
+      try {
+        const query = blockId
+          ? supabase.from('horarios').update(payload).eq('id', blockId)
+          : supabase.from('horarios').insert(payload).select();
+
+        const { data: insertedRows, error } = await query;
+        if (error) {
+          console.warn('Advertencia al sincronizar con Supabase (mantenido en Master Schedule local):', error.message);
+        } else if (insertedRows && insertedRows[0]?.id && !blockId) {
+          const remoteId = insertedRows[0].id;
+          const remapped = updatedBlocks.map(b => (b.id === resolvedBlockId ? { ...b, id: remoteId } : b));
+          saveLocalMasterSchedule(remapped);
+          setRawHorarios(remapped);
+        }
+      } catch (err) {
+        console.warn('Error de conexión al persistir horario en Supabase:', err);
+      }
+    }
   };
 
   const deleteScheduleBlock = async blockId => {
     if (!blockId) return;
-    const { error } = await supabase.from('horarios').delete().eq('id', blockId);
-    if (error) throw error;
-    await loadData();
+    const currentBlocks = rawHorariosRef.current || rawHorarios || [];
+    const remaining = currentBlocks.filter(b => b.id !== blockId);
+    saveLocalMasterSchedule(remaining);
+    setRawHorarios(remaining);
+
+    if (supabase) {
+      try {
+        const { error } = await supabase.from('horarios').delete().eq('id', blockId);
+        if (error) {
+          console.warn('Advertencia al eliminar en Supabase (mantenido en Master Schedule local):', error.message);
+        }
+      } catch (err) {
+        console.warn('Error de conexión al eliminar horario en Supabase:', err);
+      }
+    }
   };
 
   const removeSubject = async subjectId => {
@@ -1475,7 +1792,7 @@ export function AppProvider({ children }) {
     });
   };
 
-  return <AppContext.Provider value={{ currentRole: authenticatedRole, isLoading, isReady, loadError, salones, grados, grades, subjects, teachers, guardians, students, schedule, rawHorarios, tasks, attendances, teacherAssignments, teacherClassesMap, gradingSettings, activeTeacherId, setActiveTeacherId, activeStudentId, setActiveStudentId, guardianSection, setGuardianSection, teacherSection, setTeacherSection, activeTeacher, activeStudent, inAppAlerts, unreadAlertsForActiveStudent, unreadAlertsCount: unreadAlertsForActiveStudent, markAlertAsRead, markAllAlertsAsRead, refreshAlerts, reloadAcademicData, createTask, updateStudentGrade, saveGradesBatch, disputeGrade, submitGradeAppeal, resolveGradeAppeal, appeals, activeDeepLink, triggerDeepLink, clearDeepLink, notifyGuardian, confirmReadNotification, saveAttendance, saveAttendanceBatch, assignTeacherToCourse, saveSalon, removeSalon, saveGrado, removeGrado, saveCourse, removeCourse, saveSubject, removeSubject, saveTeacherSubjects, saveScheduleBlock, deleteScheduleBlock, saveStudent, removeStudent, saveProfile, removeProfile, saveGradingSettings, loadData }}>{children}</AppContext.Provider>;
+  return <AppContext.Provider value={{ currentRole: authenticatedRole, isLoading, isReady, loadError, salones, grados, grades, subjects, teachers, guardians, students, schedule, rawHorarios, tasks, attendances, teacherAssignments, teacherClassesMap, gradingSettings, activeTeacherId, setActiveTeacherId, activeStudentId, setActiveStudentId, guardianSection, setGuardianSection, teacherSection, setTeacherSection, adminSection, setAdminSection, navigateAdmin, activeTeacher, activeStudent, inAppAlerts, unreadAlertsForActiveStudent, unreadAlertsCount: unreadAlertsForActiveStudent, markAlertAsRead, markAllAlertsAsRead, refreshAlerts, reloadAcademicData, createTask, updateStudentGrade, saveGradesBatch, disputeGrade, submitGradeAppeal, resolveGradeAppeal, appeals, activeDeepLink, triggerDeepLink, clearDeepLink, notifyGuardian, confirmReadNotification, saveAttendance, saveAttendanceBatch, assignTeacherToCourse, removeAcademicAssignment, saveSalon, removeSalon, saveGrado, removeGrado, saveCourse, removeCourse, saveSubject, removeSubject, saveTeacherSubjects, saveScheduleBlock, deleteScheduleBlock, saveStudent, removeStudent, saveProfile, removeProfile, saveGradingSettings, loadData }}>{children}</AppContext.Provider>;
 }
 
 // eslint-disable-next-line react-refresh/only-export-components

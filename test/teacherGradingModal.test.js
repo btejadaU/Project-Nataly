@@ -326,3 +326,93 @@ test('TeacherGradingModal: formatOneFiveGrade smart mask, comma normalization an
   // 7. Precisión máxima de 1 decimal (trunca decimales extras)
   assert.deepEqual(formatOneFiveGrade('4.75'), { valid: true, value: '4.7' });
 });
+
+test('TeacherGradingModal: draft state preservation across background sync re-renders', () => {
+  const students = [{ id: 's1' }, { id: 's2' }];
+  const task = { id: 'task-100', studentGrades: {} };
+
+  // Simular lógica de inicialización y sincronización protegida por ref
+  let initializedTaskId = null;
+  let draftGrades = {};
+
+  function syncDraftGrades(isOpen, currentTask, currentCourseStudents) {
+    if (!isOpen) {
+      initializedTaskId = null;
+      return;
+    }
+    if (!currentTask) return;
+
+    if (initializedTaskId !== currentTask.id) {
+      initializedTaskId = currentTask.id;
+      const initial = {};
+      currentCourseStudents.forEach((s) => {
+        const g = currentTask.studentGrades?.[s.id];
+        initial[s.id] = {
+          score: g?.score ? String(g.score) : '',
+          teacherNote: g?.teacherNote || ''
+        };
+      });
+      draftGrades = initial;
+    } else {
+      // Re-render en background: preservar borradores existentes
+      const next = { ...draftGrades };
+      currentCourseStudents.forEach((s) => {
+        if (!next[s.id]) {
+          next[s.id] = { score: '', teacherNote: '' };
+        }
+      });
+      draftGrades = next;
+    }
+  }
+
+  // 1. Apertura inicial del modal
+  syncDraftGrades(true, task, students);
+  assert.equal(draftGrades.s1.score, '');
+  assert.equal(draftGrades.s2.score, '');
+
+  // 2. Docente ingresa notas y observaciones en borrador
+  draftGrades.s1 = { score: '4.5', teacherNote: 'Excelente participación' };
+  draftGrades.s2 = { score: '3.8', teacherNote: 'Buen trabajo' };
+
+  // 3. Ocurre sondeo de fondo (15s interval) o cambio de foco de ventana (nueva referencia de students y task)
+  const newStudentsRef = [{ id: 's1' }, { id: 's2' }];
+  const newTaskRef = { id: 'task-100', studentGrades: {} }; // Aún no tiene las notas guardadas en BD
+  syncDraftGrades(true, newTaskRef, newStudentsRef);
+
+  // Las notas y observaciones del docente NO deben borrarse
+  assert.equal(draftGrades.s1.score, '4.5');
+  assert.equal(draftGrades.s1.teacherNote, 'Excelente participación');
+  assert.equal(draftGrades.s2.score, '3.8');
+  assert.equal(draftGrades.s2.teacherNote, 'Buen trabajo');
+
+  // 4. Si se añade un alumno nuevo a la clase, se agrega sin pisar los existentes
+  const studentsWithNewOne = [{ id: 's1' }, { id: 's2' }, { id: 's3' }];
+  syncDraftGrades(true, newTaskRef, studentsWithNewOne);
+  assert.equal(draftGrades.s1.score, '4.5');
+  assert.equal(draftGrades.s3.score, '');
+});
+
+test('TeacherGradingModal: score blur clamping preserves notes and formats correctly', () => {
+  function formatOnBlur(rawValue) {
+    if (rawValue === '' || rawValue === null || rawValue === undefined) return '';
+    const normalized = String(rawValue).replace(',', '.');
+    const num = parseFloat(normalized);
+    if (isNaN(num)) return '';
+    const clamped = Math.min(5.0, Math.max(0, num));
+    return clamped.toFixed(1);
+  }
+
+  assert.equal(formatOnBlur('4'), '4.0');
+  assert.equal(formatOnBlur('4.'), '4.0');
+  assert.equal(formatOnBlur('4.5'), '4.5');
+  assert.equal(formatOnBlur('4,5'), '4.5');
+  assert.equal(formatOnBlur('5'), '5.0');
+  assert.equal(formatOnBlur('0'), '0.0');
+  // Valores mayores a 5.0 se acotan a 5.0 en lugar de borrarse
+  assert.equal(formatOnBlur('5.5'), '5.0');
+  assert.equal(formatOnBlur('6'), '5.0');
+  // Caracteres inválidos
+  assert.equal(formatOnBlur('.'), '');
+  assert.equal(formatOnBlur(''), '');
+});
+

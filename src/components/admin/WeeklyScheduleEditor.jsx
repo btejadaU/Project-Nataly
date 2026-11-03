@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useRef } from 'react';
+import React, { useState, useMemo, useRef } from 'react';
 import {
   Calendar,
   Clock,
@@ -11,19 +11,18 @@ import {
   Building,
   X,
   Coffee,
-  Minus,
-  ChevronLeft,
-  ChevronRight,
-  Move
+  Minus
 } from 'lucide-react';
 import Swal from 'sweetalert2';
 import { useApp } from '../../context/AppContext';
+import AdminBanner from './AdminBanner';
 import {
   START_HOUR_OPTIONS,
   timeToMinutes,
   minutesToTime,
   doTimeRangesOverlap,
-  generateScheduleTimeline
+  generateScheduleTimeline,
+  checkScheduleCollision
 } from '../../utils/scheduleTimeline';
 
 // Días escolares estándar (1: Lunes ... 6: Sábado)
@@ -36,6 +35,17 @@ const DAYS_CONFIG = [
   { id: 6, name: 'Sábado', short: 'Sáb' }
 ];
 
+function readSavedCourseConfig(courseId) {
+  if (!courseId || typeof localStorage === 'undefined') return null;
+  try {
+    const saved = localStorage.getItem(`schedule_config_${courseId}`);
+    return saved ? JSON.parse(saved) : null;
+  } catch (e) {
+    console.error('Error al cargar configuración de horario:', e);
+    return null;
+  }
+}
+
 export default function WeeklyScheduleEditor({ onNavigateToTeachers }) {
   const {
     grades,
@@ -43,19 +53,35 @@ export default function WeeklyScheduleEditor({ onNavigateToTeachers }) {
     teachers,
     salones,
     rawHorarios,
+    teacherAssignments,
     saveScheduleBlock,
-    deleteScheduleBlock
+    deleteScheduleBlock,
+    navigateAdmin
   } = useApp();
 
   // Curso seleccionado actualmente para ver/editar su horario
-  const [selectedCourseId, setSelectedCourseId] = useState(grades[0]?.id || '');
+  const initialCourseId = grades[0]?.id || '';
+  const [selectedCourseId, setSelectedCourseId] = useState(initialCourseId);
   const [includeSaturday, setIncludeSaturday] = useState(false);
 
   // 1. Configuración dinámica de jornada: Hora de inicio y número de franjas base
-  const [startHour, setStartHour] = useState('07:00');
-  const [totalSlots, setTotalSlots] = useState(6);
+  const [startHour, setStartHour] = useState(() => readSavedCourseConfig(initialCourseId)?.startHour || '07:00');
+  const [totalSlots, setTotalSlots] = useState(() => readSavedCourseConfig(initialCourseId)?.totalSlots || 6);
   // Lista de recesos flexibles: [{ slotIndex: number, duration: number }]
-  const [breaks, setBreaks] = useState([]);
+  const [breaks, setBreaks] = useState(() => {
+    const savedBreaks = readSavedCourseConfig(initialCourseId)?.breaks;
+    return Array.isArray(savedBreaks) ? savedBreaks : [];
+  });
+
+  const handleSelectCourse = (newCourseId) => {
+    setSelectedCourseId(newCourseId);
+    const parsed = readSavedCourseConfig(newCourseId);
+    if (parsed) {
+      if (parsed.startHour) setStartHour(parsed.startHour);
+      if (parsed.totalSlots) setTotalSlots(parsed.totalSlots);
+      if (Array.isArray(parsed.breaks)) setBreaks(parsed.breaks);
+    }
+  };
 
   // Modales de interacción
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -83,23 +109,6 @@ export default function WeeklyScheduleEditor({ onNavigateToTeachers }) {
   const [formError, setFormError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  // Cargar configuración guardada al cambiar de curso
-  useEffect(() => {
-    if (!selectedCourseId) return;
-    const configKey = `schedule_config_${selectedCourseId}`;
-    const saved = localStorage.getItem(configKey);
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (parsed.startHour) setStartHour(parsed.startHour);
-        if (parsed.totalSlots) setTotalSlots(parsed.totalSlots);
-        if (Array.isArray(parsed.breaks)) setBreaks(parsed.breaks);
-      } catch (e) {
-        console.error('Error al cargar configuración de horario:', e);
-      }
-    }
-  }, [selectedCourseId]);
-
   const persistConfig = (newStartHour, newTotalSlots, newBreaks) => {
     if (!selectedCourseId) return;
     const configKey = `schedule_config_${selectedCourseId}`;
@@ -116,37 +125,25 @@ export default function WeeklyScheduleEditor({ onNavigateToTeachers }) {
   const scrollContainerRef = useRef(null);
   const isDraggingRef = useRef(false);
   const dragStartRef = useRef({ x: 0, y: 0, scrollLeft: 0, scrollTop: 0, hasMoved: false });
-  const [activeDayView, setActiveDayView] = useState(1);
 
-  // Navegación fluida hacia un día específico en móvil
-  const scrollToDay = dayId => {
-    setActiveDayView(dayId);
-    const pill = document.getElementById(`pill-day-${dayId}`);
-    if (pill) {
-      pill.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+  // Manejo de arrastre (pan con el mouse sobre el fondo de la tabla)
+  const handlePointerDown = e => {
+    // Si no es el botón primario del mouse, ignorar
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+
+    // Si el usuario toca o hace clic en un elemento interactivo (bloque de clase, botón, enlace, etc.),
+    // NO iniciamos arrastre de contenedor ni capturamos el puntero para que el clic/tap se ejecute de inmediato
+    if (e.target.closest('button, [role="button"], a, input, select, [data-interactive="true"], [data-schedule-block="true"]')) {
+      isDraggingRef.current = false;
+      if (dragStartRef.current) {
+        dragStartRef.current.hasMoved = false;
+      }
+      return;
     }
 
-    const container = scrollContainerRef.current;
-    if (!container) return;
-    const dayIndex = activeDays.findIndex(d => d.id === dayId);
-    if (dayIndex === -1) return;
+    // En dispositivos táctiles el desplazamiento es manejado fluidamente por el navegador con touchAction: 'pan-x pan-y'
+    if (e.pointerType !== 'mouse') return;
 
-    const colWidth = includeSaturday ? 131 : 132;
-    container.scrollTo({ left: Math.max(0, dayIndex * colWidth), behavior: 'smooth' });
-  };
-
-  const scrollDays = direction => {
-    const currentIndex = activeDays.findIndex(d => d.id === activeDayView);
-    const nextIndex = Math.max(
-      0,
-      Math.min(activeDays.length - 1, (currentIndex === -1 ? 0 : currentIndex) + direction)
-    );
-    scrollToDay(activeDays[nextIndex].id);
-  };
-
-  // Manejo de arrastre (pan en cualquier dirección para mouse y touch)
-  const handlePointerDown = e => {
-    if (e.pointerType === 'mouse' && e.button !== 0) return;
     const container = scrollContainerRef.current;
     if (!container) return;
 
@@ -159,39 +156,39 @@ export default function WeeklyScheduleEditor({ onNavigateToTeachers }) {
       hasMoved: false,
       pointerId: e.pointerId
     };
-
-    if (e.pointerType === 'mouse') {
-      try {
-        e.currentTarget.setPointerCapture(e.pointerId);
-      } catch {
-        // ignore
-      }
-    }
   };
 
   const handlePointerMove = e => {
-    if (!isDraggingRef.current) return;
+    if (!isDraggingRef.current || e.pointerType !== 'mouse') return;
     const container = scrollContainerRef.current;
     if (!container) return;
 
     const dx = e.clientX - dragStartRef.current.x;
     const dy = e.clientY - dragStartRef.current.y;
 
-    if (!dragStartRef.current.hasMoved && (Math.abs(dx) > 6 || Math.abs(dy) > 6)) {
+    if (!dragStartRef.current.hasMoved && (Math.abs(dx) > 10 || Math.abs(dy) > 10)) {
       dragStartRef.current.hasMoved = true;
+      try {
+        if (!container.hasPointerCapture(dragStartRef.current.pointerId)) {
+          container.setPointerCapture(dragStartRef.current.pointerId);
+        }
+      } catch {
+        // ignore
+      }
     }
 
-    // En mouse hacemos scroll por JS. En touch el navegador hace pan-x pan-y nativo a 120fps
-    if (dragStartRef.current.hasMoved && e.pointerType === 'mouse') {
+    if (dragStartRef.current.hasMoved) {
       container.scrollLeft = dragStartRef.current.scrollLeft - dx;
       container.scrollTop = dragStartRef.current.scrollTop - dy;
     }
   };
 
   const handlePointerUp = e => {
-    if (e && e.pointerType === 'mouse') {
+    if (e && e.pointerType === 'mouse' && scrollContainerRef.current) {
       try {
-        e.currentTarget.releasePointerCapture(e.pointerId);
+        if (scrollContainerRef.current.hasPointerCapture(e.pointerId)) {
+          scrollContainerRef.current.releasePointerCapture(e.pointerId);
+        }
       } catch {
         // ignore
       }
@@ -201,32 +198,13 @@ export default function WeeklyScheduleEditor({ onNavigateToTeachers }) {
       if (dragStartRef.current) {
         dragStartRef.current.hasMoved = false;
       }
-    }, 80);
+    }, 50);
   };
 
   const handlePointerCancel = () => {
     isDraggingRef.current = false;
     if (dragStartRef.current) {
       dragStartRef.current.hasMoved = false;
-    }
-  };
-
-  // Sincronizar el día activo mientras el usuario se desplaza horizontalmente
-  const handleContainerScroll = () => {
-    const container = scrollContainerRef.current;
-    if (!container) return;
-    const colWidth = includeSaturday ? 131 : 132;
-    const dayIndex = Math.min(
-      activeDays.length - 1,
-      Math.max(0, Math.round(container.scrollLeft / colWidth))
-    );
-    const activeDay = activeDays[dayIndex];
-    if (activeDay && activeDay.id !== activeDayView) {
-      setActiveDayView(activeDay.id);
-      const pill = document.getElementById(`pill-day-${activeDay.id}`);
-      if (pill) {
-        pill.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
-      }
     }
   };
 
@@ -251,13 +229,15 @@ export default function WeeklyScheduleEditor({ onNavigateToTeachers }) {
   // Mapeo estable de bloques a índices de franjas (slotIndex)
   const courseBlocksWithSlot = useMemo(() => {
     if (!activeCourse) return [];
-    const blocks = allBlocks.filter(b => b.class_group_id === activeCourse.id);
+    const blocks = allBlocks.filter(b => (b.class_group_id || b.curso_id) === activeCourse.id);
 
     return blocks.map(b => {
       let sIdx = b.slot_index;
       if (sIdx === undefined || sIdx === null) {
+        const bStart = b.hora_inicio || b.start_time;
+        const bEnd = b.hora_fin || b.end_time;
         const foundSlot = timeline.find(
-          s => !s.isBreak && doTimeRangesOverlap(s.startTime, s.endTime, b.start_time, b.end_time)
+          s => !s.isBreak && doTimeRangesOverlap(s.startTime, s.endTime, bStart, bEnd)
         );
         if (foundSlot) {
           sIdx = foundSlot.slotIndex;
@@ -271,7 +251,7 @@ export default function WeeklyScheduleEditor({ onNavigateToTeachers }) {
         slotIndex: sIdx
       };
     });
-  }, [allBlocks, activeCourse, timeline, totalSlots]);
+  }, [allBlocks, activeCourse, timeline]);
 
   // Verifica si la última franja tiene clases asignadas para permitir eliminarla
   const isLastSlotOccupied = useMemo(() => {
@@ -279,72 +259,54 @@ export default function WeeklyScheduleEditor({ onNavigateToTeachers }) {
     return courseBlocksWithSlot.some(b => b.slotIndex === lastSlotIndex);
   }, [courseBlocksWithSlot, totalSlots]);
 
+  // Carga académica asignada específicamente a este salón / curso
+  const courseAssignments = useMemo(() => {
+    if (!activeCourse) return [];
+    return (teacherAssignments || []).filter(a => a.class_group_id === activeCourse.id);
+  }, [teacherAssignments, activeCourse]);
+
+  const assignedSubjectIds = useMemo(() => {
+    return new Set(courseAssignments.map(a => a.subject_id));
+  }, [courseAssignments]);
+
+  // Si el salón ya tiene materias asignadas en Carga Académica, limitamos el catálogo a esas materias
+  const availableSubjectsForCourse = useMemo(() => {
+    if (courseAssignments.length > 0) {
+      return subjects.filter(s => assignedSubjectIds.has(s.id));
+    }
+    return subjects;
+  }, [subjects, courseAssignments, assignedSubjectIds]);
+
   // Docentes filtrados para la materia seleccionada en el formulario
   const availableTeachersForSubject = useMemo(() => {
     if (!formData.subjectId) return [];
+    // Priorizar el docente asignado en la carga académica de este curso
+    const courseAssignment = courseAssignments.find(a => a.subject_id === formData.subjectId);
+    if (courseAssignment?.teacher_id) {
+      const assignedTeacher = teachers.find(t => t.id === courseAssignment.teacher_id);
+      if (assignedTeacher) {
+        // Devolver el docente asignado primero, luego otros con la especialidad
+        const others = teachers.filter(
+          t => t.id !== assignedTeacher.id && t.subjectIds && t.subjectIds.includes(formData.subjectId)
+        );
+        return [assignedTeacher, ...others];
+      }
+    }
     return teachers.filter(t => t.subjectIds && t.subjectIds.includes(formData.subjectId));
-  }, [teachers, formData.subjectId]);
+  }, [teachers, formData.subjectId, courseAssignments]);
 
-  // Verificación de colisiones en tiempo real
+  // Verificación de colisiones y cruces en tiempo real
   const collisionAlert = useMemo(() => {
-    if (formData.blockType === 'break') return null;
-    if (!formData.dayOfWeek || !formData.startTime || !formData.endTime) {
-      return null;
-    }
-
-    const startMin = timeToMinutes(formData.startTime);
-    const endMin = timeToMinutes(formData.endTime);
-
-    if (startMin >= endMin) {
-      return {
-        type: 'invalid_range',
-        message: 'La hora de inicio debe ser anterior a la hora de fin.'
-      };
-    }
-
-    const currentBlockId = editingBlock?.id || null;
-    const targetDay = Number(formData.dayOfWeek);
-
-    for (const b of allBlocks) {
-      if (currentBlockId && b.id === currentBlockId) continue;
-      if (Number(b.day_of_week) !== targetDay) continue;
-
-      const overlap = doTimeRangesOverlap(formData.startTime, formData.endTime, b.start_time, b.end_time);
-      if (!overlap) continue;
-
-      const bTimeFmt = `${b.start_time.slice(0, 5)} - ${b.end_time.slice(0, 5)}`;
-      const bCourse = grades.find(g => g.id === b.class_group_id);
-      const bSubject = subjects.find(s => s.id === b.subject_id);
-
-      // 1. Conflicto de docente
-      if (formData.teacherId && b.teacher_id === formData.teacherId) {
-        const teacherObj = teachers.find(t => t.id === formData.teacherId);
-        return {
-          type: 'teacher',
-          message: `Conflicto de Docente: ${teacherObj?.name || 'El profesor'} ya tiene clase de "${bSubject?.name || 'Materia'}" en ${bCourse?.name || 'otro curso'} (${bTimeFmt}).`
-        };
-      }
-
-      // 2. Conflicto de curso
-      if (activeCourse && b.class_group_id === activeCourse.id) {
-        return {
-          type: 'course',
-          message: `Conflicto de Curso: El curso ${activeCourse.name} ya tiene asignada la materia "${bSubject?.name || 'Clase'}" en este mismo horario (${bTimeFmt}).`
-        };
-      }
-
-      // 3. Conflicto de salón físico
-      if (activeCourse?.salonId && bCourse?.salonId === activeCourse.salonId) {
-        const salonObj = salones.find(s => s.id === activeCourse.salonId);
-        return {
-          type: 'salon',
-          message: `Conflicto de Salón: El salón "${salonObj?.name || 'físico'}" ya está ocupado por ${bCourse?.name || 'otro grupo'} en este horario (${bTimeFmt}).`
-        };
-      }
-    }
-
-    return null;
-  }, [formData, editingBlock, allBlocks, activeCourse, teachers, grades, subjects, salones]);
+    return checkScheduleCollision({
+      blockData: formData,
+      allBlocks,
+      activeCourse,
+      courses: grades,
+      subjects,
+      salones,
+      editingBlockId: editingBlock?.id || null
+    });
+  }, [formData, editingBlock, allBlocks, activeCourse, grades, subjects, salones]);
 
   // Manejadores de línea de tiempo y jornada
   const handleChangeStartHour = (newHour) => {
@@ -499,8 +461,8 @@ export default function WeeklyScheduleEditor({ onNavigateToTeachers }) {
       breakDuration: 20,
       slotIndex: block.slotIndex ?? 0,
       dayOfWeek: Number(block.day_of_week),
-      startTime: block.start_time.slice(0, 5),
-      endTime: block.end_time.slice(0, 5),
+      startTime: block.start_time?.slice(0, 5) || '07:00',
+      endTime: block.end_time?.slice(0, 5) || '08:00',
       subjectId: block.subject_id || '',
       teacherId: block.teacher_id || '',
       topic: block.topic || ''
@@ -511,9 +473,11 @@ export default function WeeklyScheduleEditor({ onNavigateToTeachers }) {
   // Eliminar un bloque de horario
   const handleDeleteBlock = async (block) => {
     const subjectName = subjects.find(s => s.id === block.subject_id)?.name || 'esta clase';
+    const bStart = block.start_time?.slice(0, 5) || '';
+    const bEnd = block.end_time?.slice(0, 5) || '';
     const result = await Swal.fire({
       title: '¿Eliminar horario?',
-      html: `¿Estás seguro de que deseas retirar la clase de <strong>${subjectName}</strong> (${block.start_time.slice(0, 5)} - ${block.end_time.slice(0, 5)}) del horario de este curso?`,
+      html: `¿Estás seguro de que deseas retirar la clase de <strong>${subjectName}</strong> (${bStart} - ${bEnd}) del horario de este curso?`,
       icon: 'warning',
       showCancelButton: true,
       confirmButtonText: 'Sí, eliminar horario',
@@ -566,6 +530,13 @@ export default function WeeklyScheduleEditor({ onNavigateToTeachers }) {
     // Caso 2: Asignar clase
     if (collisionAlert) {
       setFormError(collisionAlert.message);
+      Swal.fire({
+        title: 'Cruce de Horario Detectado',
+        text: collisionAlert.message,
+        icon: 'warning',
+        confirmButtonText: 'Entendido',
+        confirmButtonColor: '#7c3aed'
+      });
       return;
     }
     if (!formData.subjectId) {
@@ -583,11 +554,18 @@ export default function WeeklyScheduleEditor({ onNavigateToTeachers }) {
     try {
       await saveScheduleBlock(
         {
+          curso_id: activeCourse.id,
           classGroupId: activeCourse.id,
+          materia_id: formData.subjectId,
           subjectId: formData.subjectId,
+          docente_id: formData.teacherId || null,
           teacherId: formData.teacherId || null,
+          salon_id: activeCourse.salonId || activeCourse.salon || 'Aula',
+          dia: DAYS_CONFIG.find(d => d.id === Number(formData.dayOfWeek))?.name?.toUpperCase() || 'LUNES',
           dayOfWeek: Number(formData.dayOfWeek),
+          hora_inicio: formData.startTime,
           startTime: formData.startTime,
+          hora_fin: formData.endTime,
           endTime: formData.endTime,
           topic: formData.topic?.trim() || null
         },
@@ -610,7 +588,6 @@ export default function WeeklyScheduleEditor({ onNavigateToTeachers }) {
     }
   };
 
-  const firstClassSlot = timeline.find(s => !s.isBreak) || { startTime: '07:00', endTime: '08:00', slotIndex: 0 };
 
   // Cálculos reactivos de tiempos para el modal de receso escolar (Añadir / Editar Receso)
   const breakTargetBaseMin = useMemo(() => {
@@ -652,151 +629,67 @@ export default function WeeklyScheduleEditor({ onNavigateToTeachers }) {
 
   return (
     <div className="space-y-6 w-full min-w-0 max-w-full">
-      {/* Barra superior de control y selección de curso y jornada - Adaptable a móvil */}
-      <div className="bg-white p-3.5 sm:px-6 sm:py-4 rounded-2xl border border-purple-100 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-3 sm:gap-4 w-full min-w-0 max-w-full">
-        {/* Título e ícono */}
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5 sm:gap-3 shrink-0">
-            <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-purple-100/80 text-purple-700 flex items-center justify-center shrink-0 shadow-2xs">
-              <Calendar className="w-4 h-4 sm:w-4.5 sm:h-4.5" />
-            </div>
-            <div>
-              <h3 className="text-sm sm:text-base font-bold text-slate-800 tracking-tight">
-                Horario Escolar Interactivo
-              </h3>
-              <p className="text-[11px] text-purple-700 font-semibold md:hidden">
-                Toca o arrastra en cualquier dirección para explorar
-              </p>
-            </div>
-          </div>
-
-          {/* Botón Nueva Clase en móvil */}
-          <button
-            type="button"
-            onClick={() => handleOpenCreateModal(1, firstClassSlot)}
-            className="md:hidden h-8.5 inline-flex items-center justify-center gap-1 px-3 rounded-xl bg-purple-600 text-white text-xs font-bold hover:bg-purple-700 active:scale-98 transition-all shadow-xs cursor-pointer shrink-0"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Clase</span>
-          </button>
-        </div>
-
-        {/* Controles responsivos */}
-        <div className="flex flex-wrap items-center gap-2 sm:gap-3 w-full md:w-auto pt-2 md:pt-0 border-t md:border-t-0 border-slate-100">
+      {/* Banner estandarizado con controles de jornada en el dock */}
+      <AdminBanner
+        icon={Calendar}
+        category="Jornada y Cronograma"
+        title="Horario Escolar"
+        subtitle="Programación semanal interactiva con validación anti-cruces de docente y aula."
+      >
+        <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 sm:gap-3 w-full">
           {/* Selector de curso */}
-          <div className="flex items-center gap-1.5 flex-1 min-w-[170px] sm:flex-initial">
-            <span className="text-xs font-semibold text-slate-500 shrink-0">Curso:</span>
+          <label className="flex items-center gap-2 w-full sm:w-auto min-w-0">
+            <span className="text-xs font-semibold text-purple-200 shrink-0">Curso:</span>
             <select
               id="course-select"
               value={selectedCourseId}
-              onChange={e => setSelectedCourseId(e.target.value)}
-              className="w-full sm:w-auto h-8.5 sm:h-9 px-2.5 sm:px-3 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100/80 text-xs font-semibold text-slate-800 focus:outline-hidden focus:ring-2 focus:ring-purple-500/30 focus:border-purple-500 cursor-pointer transition-colors shadow-2xs"
+              onChange={e => handleSelectCourse(e.target.value)}
+              className="flex-1 sm:flex-initial min-w-0 h-9 px-3 rounded-xl border border-white/15 bg-black/30 hover:bg-black/40 text-xs font-semibold text-white focus:outline-hidden focus:ring-2 focus:ring-purple-300/40 cursor-pointer transition-colors"
             >
               {grades.map(g => (
-                <option key={g.id} value={g.id}>
+                <option key={g.id} value={g.id} className="text-slate-900">
                   {g.name} {g.salon ? `· Salón: ${g.salon}` : ''}
                 </option>
               ))}
             </select>
-          </div>
+          </label>
 
-          {/* Selector de Hora de Inicio */}
-          <div className="flex items-center gap-1.5">
-            <span className="text-xs font-semibold text-slate-500 shrink-0 flex items-center gap-1">
-              <Clock className="w-3.5 h-3.5 text-purple-600" />
-              <span className="hidden sm:inline">Hora de inicio:</span>
-              <span className="sm:hidden">Inicio:</span>
-            </span>
-            <select
-              id="start-hour-select"
-              value={startHour}
-              onChange={e => handleChangeStartHour(e.target.value)}
-              className="h-8.5 sm:h-9 px-2 sm:px-3 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100/80 text-xs font-semibold text-purple-950 focus:outline-hidden focus:ring-2 focus:ring-purple-500/30 focus:border-purple-500 cursor-pointer transition-colors shadow-2xs"
-            >
-              {START_HOUR_OPTIONS.map(opt => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </div>
+          {/* Fila unificada en móvil: Hora de Inicio + Toggle Sábado */}
+          <div className="flex items-center gap-2 w-full sm:w-auto">
+            <label className="flex items-center gap-1.5 flex-1 sm:flex-initial min-w-0">
+              <span className="text-xs font-semibold text-purple-200 shrink-0 flex items-center gap-1">
+                <Clock className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Hora de inicio:</span>
+                <span className="sm:hidden">Inicio:</span>
+              </span>
+              <select
+                id="start-hour-select"
+                value={startHour}
+                onChange={e => handleChangeStartHour(e.target.value)}
+                className="flex-1 sm:flex-initial min-w-0 h-9 px-2.5 sm:px-3 rounded-xl border border-white/15 bg-black/30 hover:bg-black/40 text-xs font-semibold text-white focus:outline-hidden focus:ring-2 focus:ring-purple-300/40 cursor-pointer transition-colors"
+              >
+                {START_HOUR_OPTIONS.map(opt => (
+                  <option key={opt.value} value={opt.value} className="text-slate-900">
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </label>
 
-          {/* Toggle Sábado */}
-          <button
-            type="button"
-            onClick={() => setIncludeSaturday(!includeSaturday)}
-            className={`h-8.5 sm:h-9 px-2.5 sm:px-3 rounded-xl text-xs font-semibold border transition-all cursor-pointer shadow-2xs inline-flex items-center justify-center shrink-0 ${
-              includeSaturday
-                ? 'bg-purple-100 text-purple-800 border-purple-300'
-                : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
-            }`}
-          >
-            {includeSaturday ? '✓ Con Sáb' : '+ Sábado'}
-          </button>
-
-          {/* Botón Nueva Clase en desktop */}
-          <button
-            type="button"
-            onClick={() => handleOpenCreateModal(1, firstClassSlot)}
-            className="hidden md:inline-flex h-9 items-center justify-center gap-1.5 px-3.5 rounded-xl bg-purple-600 text-white text-xs font-bold hover:bg-purple-700 active:scale-98 transition-all shadow-xs cursor-pointer shrink-0"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Nueva Clase</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Barra de Navegación Rápida por Días para Móvil */}
-      <div className="sm:hidden flex items-center justify-between gap-1.5 p-1.5 bg-gradient-to-r from-purple-50 via-white to-purple-50 rounded-2xl border border-purple-100 shadow-2xs w-full min-w-0 max-w-full">
-        <button
-          type="button"
-          onClick={() => scrollDays(-1)}
-          className="p-1.5 rounded-xl bg-white text-purple-700 shadow-2xs border border-purple-200/70 hover:bg-purple-50 active:scale-95 transition-all cursor-pointer shrink-0"
-          aria-label="Día anterior"
-          title="Ver día anterior"
-        >
-          <ChevronLeft className="w-4 h-4" />
-        </button>
-
-        <div className="flex items-center gap-1 overflow-x-auto min-w-0 flex-1 py-0.5 px-1 scrollbar-none">
-          {activeDays.map(day => (
+            {/* Toggle Sábado */}
             <button
-              key={day.id}
-              id={`pill-day-${day.id}`}
               type="button"
-              onClick={() => scrollToDay(day.id)}
-              className={`px-3 py-1 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer ${
-                activeDayView === day.id
-                  ? 'bg-purple-600 text-white shadow-xs'
-                  : 'bg-white text-slate-600 hover:text-purple-700 border border-slate-200/70'
-              }`}
+              onClick={() => setIncludeSaturday(!includeSaturday)}
+              className={`h-9 px-3.5 rounded-xl text-xs font-bold border transition-all cursor-pointer inline-flex items-center justify-center shrink-0 ${includeSaturday
+                ? 'bg-white text-purple-950 border-white shadow-sm'
+                : 'bg-black/30 text-purple-200 border-white/15 hover:text-white'
+                }`}
             >
-              {day.name}
+              {includeSaturday ? '✓ Con Sáb' : '+ Sábado'}
             </button>
-          ))}
+          </div>
         </div>
-
-        <button
-          type="button"
-          onClick={() => scrollDays(1)}
-          className="p-1.5 rounded-xl bg-white text-purple-700 shadow-2xs border border-purple-200/70 hover:bg-purple-50 active:scale-95 transition-all cursor-pointer shrink-0"
-          aria-label="Día siguiente"
-          title="Ver día siguiente"
-        >
-          <ChevronRight className="w-4 h-4" />
-        </button>
-      </div>
-
-      {/* Indicador de ayuda táctil/desplazamiento para móvil */}
-      <div className="sm:hidden flex items-center justify-between px-1 text-[11px] text-slate-500 font-medium w-full min-w-0">
-        <span className="flex items-center gap-1 text-purple-700 font-semibold">
-          <Move className="w-3.5 h-3.5 text-purple-500 animate-pulse" />
-          <span>Desplaza en cualquier dirección</span>
-        </span>
-        <span className="text-slate-500">
-          Día enfocado: <strong className="text-purple-900">{activeDays.find(d => d.id === activeDayView)?.name || 'Lunes'}</strong>
-        </span>
-      </div>
+      </AdminBanner>
 
       {/* Grilla Semanal Dinámica */}
       <div className="bg-white rounded-3xl border border-purple-100 shadow-xs overflow-hidden w-full min-w-0 max-w-full flex flex-col">
@@ -807,32 +700,28 @@ export default function WeeklyScheduleEditor({ onNavigateToTeachers }) {
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerCancel}
-          onScroll={handleContainerScroll}
-          className="relative overflow-x-auto overflow-y-auto max-h-[70vh] sm:max-h-none w-full min-w-0 max-w-full overscroll-contain select-none cursor-grab active:cursor-grabbing"
+          className="relative overflow-x-auto overflow-y-auto max-h-[70vh] sm:max-h-none w-full min-w-0 max-w-full overscroll-auto select-none cursor-grab active:cursor-grabbing"
           style={{
             WebkitOverflowScrolling: 'touch',
             scrollbarWidth: 'thin',
-            touchAction: 'pan-x pan-y'
+            touchAction: 'pan-x pan-y',
+            overscrollBehavior: 'auto',
+            overscrollBehaviorX: 'auto',
+            overscrollBehaviorY: 'auto'
           }}
         >
-          <table
-            className="border-separate border-spacing-0 table-fixed"
-            style={{
-              width: includeSaturday ? '890px' : '760px',
-              minWidth: includeSaturday ? '890px' : '760px'
-            }}
-          >
+          <table className="border-separate border-spacing-0 table-fixed w-full min-w-[700px] sm:min-w-full">
             <colgroup>
-              <col style={{ width: '100px' }} />
+              <col style={{ width: '105px' }} />
               {activeDays.map(day => (
-                <col key={day.id} style={{ width: includeSaturday ? '131px' : '132px' }} />
+                <col key={day.id} style={{ width: `${100 / activeDays.length}%` }} />
               ))}
             </colgroup>
             <thead>
               <tr className="bg-slate-50 text-slate-500 text-xs">
                 {/* Columna Horario fija arriba y a la izquierda */}
                 <th
-                  style={{ width: '100px', minWidth: '100px', maxWidth: '100px' }}
+                  style={{ width: '105px', minWidth: '105px', maxWidth: '105px' }}
                   className="sticky top-0 left-0 z-20 bg-slate-100/95 backdrop-blur-xs py-3 px-2 text-center font-bold uppercase tracking-wider text-slate-500 border-b border-r border-slate-200/80 shadow-[2px_2px_4px_rgba(0,0,0,0.04)]"
                 >
                   <div className="flex items-center justify-center gap-1">
@@ -844,11 +733,6 @@ export default function WeeklyScheduleEditor({ onNavigateToTeachers }) {
                   <th
                     key={day.id}
                     id={`th-day-${day.id}`}
-                    style={{
-                      width: includeSaturday ? '131px' : '132px',
-                      minWidth: includeSaturday ? '131px' : '132px',
-                      maxWidth: includeSaturday ? '131px' : '132px'
-                    }}
                     className="sticky top-0 z-10 bg-slate-50/95 backdrop-blur-xs py-3 px-2 text-center font-bold uppercase tracking-wider text-slate-700 border-b border-r border-slate-200/80 shadow-[0_2px_4px_rgba(0,0,0,0.04)]"
                   >
                     <div className="flex flex-col items-center justify-center">
@@ -866,7 +750,7 @@ export default function WeeklyScheduleEditor({ onNavigateToTeachers }) {
                   return (
                     <tr key={slot.id} className="bg-amber-50/50 hover:bg-amber-50/70 transition-colors">
                       <td
-                        style={{ width: '100px', minWidth: '100px', maxWidth: '100px' }}
+                        style={{ width: '105px', minWidth: '105px', maxWidth: '105px' }}
                         className="sticky left-0 z-10 py-3 px-2 align-middle bg-amber-100/95 backdrop-blur-xs border-b border-r border-amber-200/80 shadow-[2px_0_4px_rgba(0,0,0,0.04)]"
                       >
                         <div className="flex flex-col items-center justify-center gap-1 text-center">
@@ -881,11 +765,7 @@ export default function WeeklyScheduleEditor({ onNavigateToTeachers }) {
                       </td>
                       <td
                         colSpan={activeDays.length}
-                        style={{
-                          width: includeSaturday ? '790px' : '660px',
-                          maxWidth: includeSaturday ? '790px' : '660px'
-                        }}
-                        className="py-2.5 px-3 align-middle border-b border-r border-amber-200/80 bg-amber-50/40"
+                        className="py-2.5 px-3 align-middle border-b border-r border-amber-200/80 bg-amber-50/40 w-full"
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2.5 p-2 rounded-2xl bg-white/90 border border-amber-200/70 shadow-2xs max-w-full overflow-hidden">
                           <div className="flex items-center gap-2 min-w-0">
@@ -907,8 +787,8 @@ export default function WeeklyScheduleEditor({ onNavigateToTeachers }) {
                           <div className="flex items-center gap-2 shrink-0">
                             <button
                               type="button"
+                              data-interactive="true"
                               onClick={() => {
-                                if (dragStartRef.current?.hasMoved) return;
                                 setBreakModalTargetSlot(slot.slotIndex);
                                 setBreakModalDuration(slot.durationMinutes);
                                 setIsBreakModalOpen(true);
@@ -922,8 +802,8 @@ export default function WeeklyScheduleEditor({ onNavigateToTeachers }) {
 
                             <button
                               type="button"
+                              data-interactive="true"
                               onClick={() => {
-                                if (dragStartRef.current?.hasMoved) return;
                                 handleRemoveBreak(slot.slotIndex);
                               }}
                               className="h-8 w-8 rounded-xl text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 flex items-center justify-center transition-colors cursor-pointer shadow-2xs"
@@ -943,7 +823,7 @@ export default function WeeklyScheduleEditor({ onNavigateToTeachers }) {
                   <tr key={slot.id} className="hover:bg-slate-50/40 transition-colors">
                     {/* Columna de Horario fija a la izquierda */}
                     <td
-                      style={{ width: '100px', minWidth: '100px', maxWidth: '100px' }}
+                      style={{ width: '105px', minWidth: '105px', maxWidth: '105px' }}
                       className="sticky left-0 z-10 py-3.5 px-2 align-middle bg-slate-50/95 backdrop-blur-xs border-b border-r border-slate-200/80 shadow-[2px_0_4px_rgba(0,0,0,0.04)]"
                     >
                       <div className="flex flex-col items-center justify-center gap-1.5 text-center">
@@ -955,8 +835,8 @@ export default function WeeklyScheduleEditor({ onNavigateToTeachers }) {
                         {!breaks.some(b => b.slotIndex === slot.slotIndex) && (
                           <button
                             type="button"
+                            data-interactive="true"
                             onClick={() => {
-                              if (dragStartRef.current?.hasMoved) return;
                               setBreakModalTargetSlot(slot.slotIndex);
                               setBreakModalDuration(20);
                               setIsBreakModalOpen(true);
@@ -984,12 +864,7 @@ export default function WeeklyScheduleEditor({ onNavigateToTeachers }) {
                       return (
                         <td
                           key={day.id}
-                          style={{
-                            width: includeSaturday ? '131px' : '132px',
-                            minWidth: includeSaturday ? '131px' : '132px',
-                            maxWidth: includeSaturday ? '131px' : '132px'
-                          }}
-                          className="py-2 px-2 align-top border-b border-r border-slate-100 h-28 bg-white hover:bg-slate-50/30 transition-colors"
+                          className="py-2 px-2 align-top border-b border-r border-slate-100 min-h-28 bg-white hover:bg-slate-50/30 transition-colors"
                         >
                           {hasBlock ? (
                             <div className="space-y-1.5 h-full">
@@ -1000,32 +875,34 @@ export default function WeeklyScheduleEditor({ onNavigateToTeachers }) {
                                 return (
                                   <div
                                     key={block.id}
-                                    onClick={() => {
-                                      if (dragStartRef.current?.hasMoved) return;
-                                      handleOpenViewModal(block);
+                                    data-schedule-block="true"
+                                    role="button"
+                                    tabIndex={0}
+                                    onClick={() => handleOpenViewModal(block)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter' || e.key === ' ') {
+                                        e.preventDefault();
+                                        handleOpenViewModal(block);
+                                      }
                                     }}
-                                    className="p-2.5 rounded-2xl border border-purple-200 bg-purple-50/60 hover:bg-purple-100/70 hover:border-purple-300 hover:shadow-xs transition-all cursor-pointer text-left space-y-1 group"
+                                    className="p-2.5 sm:p-3 rounded-2xl border border-purple-200/90 bg-purple-50/70 hover:bg-purple-100/90 hover:border-purple-300 hover:shadow-xs transition-all cursor-pointer text-left space-y-1.5 group w-full focus:outline-hidden focus:ring-2 focus:ring-purple-500/30 active:scale-[0.99]"
                                     title="Haz clic para ver detalles, editar o eliminar"
                                   >
-                                    <div className="flex items-center justify-between gap-1">
-                                      <span className="font-bold text-xs text-purple-900 group-hover:text-purple-950 truncate">
-                                        {subjectObj?.name || 'Materia'}
-                                      </span>
-                                      <span className="text-[10px] font-mono text-purple-700 font-bold shrink-0">
-                                        {slot.startTime}
-                                      </span>
+                                    <div className="font-extrabold text-xs sm:text-sm text-purple-950 group-hover:text-purple-900 leading-snug break-words">
+                                      {subjectObj?.name || 'Materia'}
                                     </div>
 
                                     {teacherObj && (
-                                      <p className="text-[11px] text-slate-600 truncate flex items-center gap-1">
-                                        <User className="w-3 h-3 text-purple-500 shrink-0" />
-                                        {teacherObj.name}
+                                      <p className="text-[11px] sm:text-xs text-slate-700 font-medium flex items-center gap-1.5 break-words">
+                                        <User className="w-3.5 h-3.5 text-purple-600 shrink-0" />
+                                        <span>{teacherObj.name}</span>
                                       </p>
                                     )}
 
                                     {activeCourse?.salon && (
-                                      <p className="text-[10px] text-slate-400 font-medium">
-                                        Aula: {activeCourse.salon}
+                                      <p className="text-[10px] sm:text-[11px] text-slate-500 font-semibold flex items-center gap-1">
+                                        <Building className="w-3 h-3 text-slate-400 shrink-0" />
+                                        <span>{activeCourse.salon}</span>
                                       </p>
                                     )}
                                   </div>
@@ -1035,11 +912,9 @@ export default function WeeklyScheduleEditor({ onNavigateToTeachers }) {
                           ) : (
                             <button
                               type="button"
-                              onClick={() => {
-                                if (dragStartRef.current?.hasMoved) return;
-                                handleOpenCreateModal(day.id, slot);
-                              }}
-                              className="w-full h-full min-h-[70px] rounded-2xl border border-dashed border-slate-200 hover:border-purple-300 hover:bg-purple-50/30 transition-all flex flex-col items-center justify-center gap-1 text-slate-300 hover:text-purple-600 cursor-pointer group"
+                              data-interactive="true"
+                              onClick={() => handleOpenCreateModal(day.id, slot)}
+                              className="w-full h-full min-h-[70px] rounded-2xl border border-dashed border-slate-200 hover:border-purple-300 hover:bg-purple-50/30 transition-all flex flex-col items-center justify-center gap-1 text-slate-300 hover:text-purple-600 cursor-pointer group focus:outline-hidden focus:ring-2 focus:ring-purple-500/30 active:scale-[0.98]"
                               title={`Asignar clase el ${day.name} a las ${slot.startTime}`}
                             >
                               <Plus className="w-4 h-4 group-hover:scale-110 transition-transform" />
@@ -1072,11 +947,10 @@ export default function WeeklyScheduleEditor({ onNavigateToTeachers }) {
               <button
                 type="button"
                 onClick={handleRemoveLastSlot}
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all flex items-center gap-1.5 cursor-pointer shadow-xs ${
-                  isLastSlotOccupied
-                    ? 'text-amber-800 bg-amber-50 border-amber-300 hover:bg-amber-100'
-                    : 'text-rose-700 bg-rose-50 border-rose-200 hover:bg-rose-100'
-                }`}
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all flex items-center gap-1.5 cursor-pointer shadow-xs ${isLastSlotOccupied
+                  ? 'text-amber-800 bg-amber-50 border-amber-300 hover:bg-amber-100'
+                  : 'text-rose-700 bg-rose-50 border-rose-200 hover:bg-rose-100'
+                  }`}
                 title={
                   isLastSlotOccupied
                     ? 'Remover la última franja (contiene clases programadas)'
@@ -1157,8 +1031,8 @@ export default function WeeklyScheduleEditor({ onNavigateToTeachers }) {
                     <span className="text-[10px] uppercase font-bold text-slate-400">Día y Horario</span>
                     <p className="font-bold text-slate-800">
                       {DAYS_CONFIG.find(d => d.id === Number(viewingBlock.day_of_week))?.name} ·{' '}
-                      {timeline.find(s => !s.isBreak && s.slotIndex === viewingBlock.slotIndex)?.startTime || viewingBlock.start_time.slice(0, 5)} a{' '}
-                      {timeline.find(s => !s.isBreak && s.slotIndex === viewingBlock.slotIndex)?.endTime || viewingBlock.end_time.slice(0, 5)}
+                      {timeline.find(s => !s.isBreak && s.slotIndex === viewingBlock.slotIndex)?.startTime || viewingBlock.start_time?.slice(0, 5) || ''} a{' '}
+                      {timeline.find(s => !s.isBreak && s.slotIndex === viewingBlock.slotIndex)?.endTime || viewingBlock.end_time?.slice(0, 5) || ''}
                     </p>
                   </div>
                 </div>
@@ -1168,7 +1042,7 @@ export default function WeeklyScheduleEditor({ onNavigateToTeachers }) {
                   <div>
                     <span className="text-[10px] uppercase font-bold text-slate-400">Curso y Salón</span>
                     <p className="font-bold text-slate-800">
-                      {activeCourse?.name} {activeCourse?.salon ? `(Aula: ${activeCourse.salon})` : ''}
+                      {activeCourse?.name} {activeCourse?.salon ? `· ${activeCourse.salon}` : ''}
                     </p>
                   </div>
                 </div>
@@ -1234,7 +1108,6 @@ export default function WeeklyScheduleEditor({ onNavigateToTeachers }) {
             <div className="flex items-center justify-between border-b border-slate-100 bg-purple-50/50 px-5 py-4">
               <div>
                 <span className="text-[11px] font-bold uppercase tracking-wider text-purple-700">
-                  {editingBlock ? 'Modificar Horario' : 'Programar en Grilla'}
                 </span>
                 <h3 id="block-form-title" className="text-base font-black text-slate-900 mt-0.5">
                   Curso: {activeCourse?.name}
@@ -1257,11 +1130,10 @@ export default function WeeklyScheduleEditor({ onNavigateToTeachers }) {
                   <button
                     type="button"
                     onClick={() => setFormData({ ...formData, blockType: 'class' })}
-                    className={`flex-1 py-1.5 text-xs font-bold rounded-xl transition-all flex items-center justify-center gap-1.5 ${
-                      formData.blockType === 'class'
-                        ? 'bg-white text-purple-900 shadow-xs'
-                        : 'text-slate-500 hover:text-slate-800'
-                    }`}
+                    className={`flex-1 py-1.5 text-xs font-bold rounded-xl transition-all flex items-center justify-center gap-1.5 ${formData.blockType === 'class'
+                      ? 'bg-white text-purple-900 shadow-xs'
+                      : 'text-slate-500 hover:text-slate-800'
+                      }`}
                   >
                     <BookOpen className="w-3.5 h-3.5 text-purple-600" />
                     Asignar Clase
@@ -1269,11 +1141,10 @@ export default function WeeklyScheduleEditor({ onNavigateToTeachers }) {
                   <button
                     type="button"
                     onClick={() => setFormData({ ...formData, blockType: 'break' })}
-                    className={`flex-1 py-1.5 text-xs font-bold rounded-xl transition-all flex items-center justify-center gap-1.5 ${
-                      formData.blockType === 'break'
-                        ? 'bg-white text-amber-900 shadow-xs'
-                        : 'text-slate-500 hover:text-slate-800'
-                    }`}
+                    className={`flex-1 py-1.5 text-xs font-bold rounded-xl transition-all flex items-center justify-center gap-1.5 ${formData.blockType === 'break'
+                      ? 'bg-white text-amber-900 shadow-xs'
+                      : 'text-slate-500 hover:text-slate-800'
+                      }`}
                   >
                     <Coffee className="w-3.5 h-3.5 text-amber-600" />
                     Programar Receso
@@ -1288,9 +1159,7 @@ export default function WeeklyScheduleEditor({ onNavigateToTeachers }) {
                     <Coffee className="w-4 h-4 text-amber-600" />
                     <span>Configurar receso escolar para la {formData.slotIndex + 1}ª Franja</span>
                   </div>
-                  <p className="text-xs text-amber-800 leading-relaxed">
-                    El receso se ubicará al inicio de esta hora. La clase inmediatamente posterior absorberá los minutos restantes hasta cerrar la hora en punto.
-                  </p>
+
 
                   <div className="space-y-3">
                     <div>
@@ -1487,30 +1356,55 @@ export default function WeeklyScheduleEditor({ onNavigateToTeachers }) {
                         value={formData.subjectId}
                         onChange={e => {
                           const newSubId = e.target.value;
+                          const assignmentMatch = courseAssignments.find(a => a.subject_id === newSubId);
+                          const preassignedTeacherId = assignmentMatch?.teacher_id || '';
                           const teachesNew = teachers
                             .find(t => t.id === formData.teacherId)
                             ?.subjectIds?.includes(newSubId);
                           setFormData({
                             ...formData,
                             subjectId: newSubId,
-                            teacherId: teachesNew ? formData.teacherId : ''
+                            teacherId: preassignedTeacherId || (teachesNew ? formData.teacherId : '')
                           });
                         }}
                         className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-800 focus:outline-hidden focus:ring-2 focus:ring-purple-500"
                       >
                         <option value="">-- Seleccionar materia --</option>
-                        {subjects.map(s => (
-                          <option key={s.id} value={s.id}>
-                            {s.name}
-                          </option>
-                        ))}
+                        {availableSubjectsForCourse.map(s => {
+                          const isAssigned = assignedSubjectIds.has(s.id);
+                          return (
+                            <option key={s.id} value={s.id}>
+                              {s.name} {isAssigned ? '✓ (Plan de estudios)' : ''}
+                            </option>
+                          );
+                        })}
                       </select>
+                      {courseAssignments.length > 0 ? (
+                        <p className="mt-1 text-[10px] font-semibold text-purple-700 flex items-center gap-1">
+                        </p>
+                      ) : (
+                        <div className="mt-1.5 p-2 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-800 flex items-center justify-between">
+                          <span>ℹ️ Este salón aún no tiene materias vinculadas en Carga Académica.</span>
+                          {navigateAdmin && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setIsModalOpen(false);
+                                navigateAdmin('carga-academica');
+                              }}
+                              className="font-bold underline text-purple-700 hover:text-purple-900 ml-2 shrink-0 cursor-pointer"
+                            >
+                              Configurar Carga →
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </div>
 
                     <div>
                       <div className="flex items-center justify-between mb-1">
                         <label className="block text-xs font-bold text-slate-700">
-                          Docente (Filtrado por materia)
+                          Docente (Titular asignado)
                         </label>
                         {onNavigateToTeachers && (
                           <button
@@ -1518,7 +1412,7 @@ export default function WeeklyScheduleEditor({ onNavigateToTeachers }) {
                             onClick={onNavigateToTeachers}
                             className="text-[10px] font-bold text-purple-600 hover:underline"
                           >
-                            Gestionar materias de docentes →
+                            Gestionar profesores →
                           </button>
                         )}
                       </div>
@@ -1533,36 +1427,27 @@ export default function WeeklyScheduleEditor({ onNavigateToTeachers }) {
                           {!formData.subjectId
                             ? '-- Primero selecciona una materia --'
                             : availableTeachersForSubject.length === 0
-                            ? '-- Sin docentes vinculados a esta materia --'
-                            : '-- Seleccionar docente --'}
+                              ? '-- Sin docentes vinculados a esta materia --'
+                              : '-- Seleccionar docente --'}
                         </option>
-                        {availableTeachersForSubject.map(t => (
-                          <option key={t.id} value={t.id}>
-                            {t.name}
-                          </option>
-                        ))}
+                        {availableTeachersForSubject.map(t => {
+                          const isAssignedToThis = courseAssignments.some(
+                            a => a.subject_id === formData.subjectId && a.teacher_id === t.id
+                          );
+                          return (
+                            <option key={t.id} value={t.id}>
+                              {t.name} {isAssignedToThis ? '★ (Asignado en Carga Académica)' : ''}
+                            </option>
+                          );
+                        })}
                       </select>
 
                       {formData.subjectId && availableTeachersForSubject.length === 0 && (
                         <p className="mt-1 text-[11px] text-amber-700 bg-amber-50 p-2 rounded-lg border border-amber-200 font-semibold">
-                          ℹ️ Ningún docente tiene vinculada esta materia. Puedes asignarle esta materia a un profesor en la pestaña <strong>Profesores</strong>.
+                          ℹ️ Ningún docente tiene vinculada esta materia en Carga Académica ni especialidad. Puedes asignársela en el módulo de Carga Académica.
                         </p>
                       )}
                     </div>
-                  </div>
-
-                  {/* Tema opcional */}
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">
-                      Observaciones / Tema (Opcional)
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="Ej: Álgebra Lineal - Aula de Informática"
-                      value={formData.topic}
-                      onChange={e => setFormData({ ...formData, topic: e.target.value })}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 focus:outline-hidden focus:ring-2 focus:ring-purple-500"
-                    />
                   </div>
 
                   {/* Botones de acción */}
@@ -1621,9 +1506,7 @@ export default function WeeklyScheduleEditor({ onNavigateToTeachers }) {
             </div>
 
             <div className="p-5 space-y-4 text-xs">
-              <p className="text-slate-600 leading-relaxed">
-                El receso se programará en la <strong>{breakModalTargetSlot + 1}ª Franja</strong> ({breakTargetStartFmt} a {breakTargetEndFmt}). La clase inmediatamente siguiente absorberá el tiempo restante hasta la hora en punto para mantener la jornada alineada.
-              </p>
+
 
               <div>
                 <div className="flex items-center justify-between mb-2">
@@ -1710,22 +1593,7 @@ export default function WeeklyScheduleEditor({ onNavigateToTeachers }) {
                   <span className="text-[10px] font-bold text-amber-800 block uppercase font-mono">Termina</span>
                   <div className="flex items-center justify-between gap-1 mt-0.5">
                     <span className="font-mono text-sm font-black text-amber-900">{breakTargetBreakEndFmt}</span>
-                    <input
-                      type="time"
-                      value={breakTargetBreakEndFmt}
-                      min={minutesToTime(breakTargetBaseMin + 5)}
-                      max={breakTargetEndFmt}
-                      onChange={(e) => {
-                        if (!e.target.value) return;
-                        const endMin = timeToMinutes(e.target.value);
-                        const diff = endMin - breakTargetBaseMin;
-                        if (diff >= 5 && diff <= 60) {
-                          setBreakModalDuration(diff);
-                        }
-                      }}
-                      className="text-[11px] font-mono font-bold text-amber-900 bg-white border border-amber-300 rounded-md px-1.5 py-0.5 outline-none cursor-pointer"
-                      title="Seleccionar hora exacta de finalización"
-                    />
+
                   </div>
                 </div>
               </div>

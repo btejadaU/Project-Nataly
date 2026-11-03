@@ -3,11 +3,161 @@ import Swal from 'sweetalert2';
 import { supabase } from '../lib/supabase';
 import { Filesystem, Directory } from '@capacitor/filesystem';
 import { FileOpener } from '@capacitor-community/file-opener';
-import { Capacitor } from '@capacitor/core';
+import { Capacitor, registerPlugin } from '@capacitor/core';
 
 // 1. Re-exportar versión actual y comparador desde utilidades compartidas
 export { CURRENT_VERSION, isUpdateRequired } from '../utils/version';
 import { CURRENT_VERSION, isUpdateRequired } from '../utils/version';
+
+// Plugin nativo registrado en MainActivity.java (usa DownloadManager del sistema en Android)
+const NativeInstaller = registerPlugin('NativeInstaller');
+
+function updateProgressUI({ percent, downloadedBytes, totalBytes, customText }) {
+  const bar = document.getElementById('swal-progress-bar');
+  const txt = document.getElementById('swal-progress-text');
+  const pct = document.getElementById('swal-progress-percent');
+
+  if (typeof percent === 'number' && percent >= 0) {
+    const safePercent = Math.min(100, Math.max(0, Math.round(percent)));
+    if (bar) bar.style.width = `${safePercent}%`;
+    if (pct) pct.textContent = `${safePercent}%`;
+  }
+
+  if (txt) {
+    if (customText) {
+      txt.textContent = customText;
+    } else if (totalBytes > 0) {
+      const mbReceived = (downloadedBytes / (1024 * 1024)).toFixed(1);
+      const mbTotal = (totalBytes / (1024 * 1024)).toFixed(1);
+      txt.textContent = `${mbReceived} MB de ${mbTotal} MB`;
+    } else if (downloadedBytes > 0) {
+      const mbReceived = (downloadedBytes / (1024 * 1024)).toFixed(1);
+      txt.textContent = `Descargados ${mbReceived} MB...`;
+    }
+  }
+}
+
+async function promptInstallReadyModal(filePath) {
+  const res = await Swal.fire({
+    title: 'Instalando actualización',
+    text: 'Se ha enviado la orden al instalador de Android. Si el sistema te solicita autorizar "Instalar aplicaciones desconocidas" para Project Nataly, actívalo en los ajustes de tu teléfono para continuar.',
+    icon: 'info',
+    confirmButtonText: 'Volver a abrir instalador',
+    allowOutsideClick: false,
+    allowEscapeKey: false,
+    customClass: {
+      popup: 'dark-swal',
+      title: 'dark-swal-title',
+      htmlContainer: 'dark-swal-content',
+      confirmButton: 'primary-btn dark-swal-confirm',
+    },
+    buttonsStyling: false,
+  });
+
+  if (res.isConfirmed) {
+    try {
+      await NativeInstaller.installApk({ filePath });
+    } catch {
+      try {
+        await FileOpener.open({
+          filePath,
+          contentType: 'application/vnd.android.package-archive',
+          mimeType: 'application/vnd.android.package-archive',
+          openWithDefault: true,
+        });
+      } catch (openErr) {
+        console.error('Error al reabrir instalador:', openErr);
+      }
+    }
+    return promptInstallReadyModal(filePath);
+  }
+}
+
+/**
+ * Descarga nativa resiliente mediante Android DownloadManager.
+ * No se cancela al apagar la pantalla ni al enviar la app a segundo plano.
+ */
+async function downloadWithNativeManager(urlActualizacion) {
+  // Verificar permiso de fuentes desconocidas en Android 8+ antes de iniciar o informar amablemente
+  try {
+    const perm = await NativeInstaller.canInstallUnknownApps();
+    if (perm && perm.canInstall === false) {
+      const askPerm = await Swal.fire({
+        title: 'Permiso de instalación requerido',
+        text: 'Para instalar la actualización de Project Nataly, debes autorizar "Instalar aplicaciones desconocidas" en la siguiente pantalla de ajustes y luego regresar a la app.',
+        icon: 'info',
+        confirmButtonText: 'Abrir ajustes',
+        allowOutsideClick: false,
+        allowEscapeKey: false,
+        customClass: {
+          popup: 'dark-swal',
+          title: 'dark-swal-title',
+          htmlContainer: 'dark-swal-content',
+          confirmButton: 'primary-btn dark-swal-confirm',
+        },
+        buttonsStyling: false,
+      });
+
+      if (askPerm.isConfirmed) {
+        await NativeInstaller.openInstallPermissionSettings();
+      }
+    }
+  } catch (permErr) {
+    console.warn('No se pudo verificar permiso de fuentes desconocidas:', permErr);
+  }
+
+  return new Promise((resolve, reject) => {
+    let listenerHandle = null;
+    let settled = false;
+
+    const cleanup = () => {
+      if (listenerHandle && typeof listenerHandle.remove === 'function') {
+        listenerHandle.remove();
+        listenerHandle = null;
+      }
+    };
+
+    NativeInstaller.addListener('downloadProgress', async (event) => {
+      if (settled) return;
+
+      if (event.status === 'downloading') {
+        updateProgressUI({
+          percent: event.percent,
+          downloadedBytes: event.downloadedBytes || 0,
+          totalBytes: event.totalBytes || 0,
+        });
+      } else if (event.status === 'completed') {
+        settled = true;
+        cleanup();
+        updateProgressUI({
+          percent: 100,
+          customText: 'Descarga completada. Abriendo instalador...',
+        });
+        await promptInstallReadyModal(event.filePath);
+        resolve();
+      } else if (event.status === 'failed') {
+        settled = true;
+        cleanup();
+        reject(new Error('La descarga fue interrumpida o falló en el gestor del sistema.'));
+      }
+    })
+      .then(async (handle) => {
+        listenerHandle = handle;
+        updateProgressUI({
+          percent: 0,
+          customText: 'Descargando en segundo plano (puedes apagar la pantalla)...',
+        });
+        await NativeInstaller.startDownloadAndInstall({ url: urlActualizacion });
+      })
+      .catch((err) => {
+        if (!settled) {
+          settled = true;
+          cleanup();
+          reject(err);
+        }
+      });
+  });
+}
 
 /**
  * Descarga y ejecuta el APK mostrando barra de progreso en SweetAlert2
@@ -61,6 +211,17 @@ export async function downloadAndInstallApk(urlActualizacion) {
   });
 
   try {
+    // 1. En Android nativo: usar el DownloadManager del sistema operativo (soporta pantalla apagada y segundo plano)
+    if (Capacitor.isNativePlatform()) {
+      try {
+        await downloadWithNativeManager(urlActualizacion);
+        return;
+      } catch (nativeErr) {
+        console.warn('Fallo en DownloadManager nativo, intentando descarga directa como respaldo:', nativeErr);
+      }
+    }
+
+    // 2. Fallback / Web: descarga por stream en navegador
     const response = await fetch(urlActualizacion);
     if (!response.ok) {
       throw new Error(`Error en servidor (${response.status}: ${response.statusText})`);
@@ -84,23 +245,18 @@ export async function downloadAndInstallApk(urlActualizacion) {
           const percent = Math.min(100, Math.round((receivedBytes / totalBytes) * 100));
           if (percent !== lastPercent) {
             lastPercent = percent;
-            const bar = document.getElementById('swal-progress-bar');
-            const txt = document.getElementById('swal-progress-text');
-            const pct = document.getElementById('swal-progress-percent');
-            if (bar) bar.style.width = `${percent}%`;
-            if (pct) pct.textContent = `${percent}%`;
-            if (txt) {
-              const mbReceived = (receivedBytes / (1024 * 1024)).toFixed(1);
-              const mbTotal = (totalBytes / (1024 * 1024)).toFixed(1);
-              txt.textContent = `${mbReceived} MB de ${mbTotal} MB`;
-            }
+            updateProgressUI({
+              percent,
+              downloadedBytes: receivedBytes,
+              totalBytes,
+            });
           }
         } else {
-          const txt = document.getElementById('swal-progress-text');
-          if (txt) {
-            const mbReceived = (receivedBytes / (1024 * 1024)).toFixed(1);
-            txt.textContent = `Descargados ${mbReceived} MB...`;
-          }
+          updateProgressUI({
+            percent: -1,
+            downloadedBytes: receivedBytes,
+            totalBytes: 0,
+          });
         }
       }
     } else {
@@ -108,17 +264,14 @@ export async function downloadAndInstallApk(urlActualizacion) {
       chunks.push(blobFallback);
     }
 
-    // Modal indicando preparación del paquete
-    const bar = document.getElementById('swal-progress-bar');
-    const txt = document.getElementById('swal-progress-text');
-    if (bar) bar.style.width = '100%';
-    if (txt) txt.textContent = 'Preparando instalador...';
+    updateProgressUI({
+      percent: 100,
+      customText: 'Preparando instalador...',
+    });
 
     const apkBlob = new Blob(chunks, { type: 'application/vnd.android.package-archive' });
 
-    // Si estamos en entorno nativo Capacitor (Android)
     if (Capacitor.isNativePlatform()) {
-      // Convertir chunks/Blob a Base64
       const base64Data = await new Promise((resolve, reject) => {
         const fileReader = new FileReader();
         fileReader.onloadend = () => {
@@ -133,7 +286,6 @@ export async function downloadAndInstallApk(urlActualizacion) {
         fileReader.readAsDataURL(apkBlob);
       });
 
-      // Guardar APK en el caché del dispositivo
       const fileName = 'update.apk';
       await Filesystem.writeFile({
         path: fileName,
@@ -141,24 +293,14 @@ export async function downloadAndInstallApk(urlActualizacion) {
         directory: Directory.Cache,
       });
 
-      // Obtener URI interna del archivo
       const fileUri = await Filesystem.getUri({
         directory: Directory.Cache,
         path: fileName,
       });
 
-      // Abrir e iniciar instalador del paquete APK
-      let opened = false;
       try {
-        await FileOpener.open({
-          filePath: fileUri.uri,
-          contentType: 'application/vnd.android.package-archive',
-          mimeType: 'application/vnd.android.package-archive',
-          openWithDefault: true,
-        });
-        opened = true;
-      } catch (firstErr) {
-        console.warn('Fallo abriendo con URI directa, probando ruta absoluta:', firstErr);
+        await NativeInstaller.installApk({ filePath: fileUri.uri });
+      } catch {
         const cleanPath = fileUri.uri.replace(/^file:\/\//, '');
         await FileOpener.open({
           filePath: cleanPath,
@@ -166,43 +308,9 @@ export async function downloadAndInstallApk(urlActualizacion) {
           mimeType: 'application/vnd.android.package-archive',
           openWithDefault: true,
         });
-        opened = true;
       }
 
-      if (opened) {
-        Swal.fire({
-          title: 'Instalando actualización',
-          text: 'Se ha enviado la orden al instalador de Android. Si el sistema te solicita autorizar "Instalar aplicaciones desconocidas" para Project Nataly, actívalo en los ajustes de tu teléfono para continuar.',
-          icon: 'info',
-          confirmButtonText: 'Volver a abrir instalador',
-          allowOutsideClick: false,
-          allowEscapeKey: false,
-          customClass: {
-            popup: 'dark-swal',
-            title: 'dark-swal-title',
-            htmlContainer: 'dark-swal-content',
-            confirmButton: 'primary-btn dark-swal-confirm',
-          },
-          buttonsStyling: false,
-        }).then((res) => {
-          if (res.isConfirmed) {
-            FileOpener.open({
-              filePath: fileUri.uri,
-              contentType: 'application/vnd.android.package-archive',
-              mimeType: 'application/vnd.android.package-archive',
-              openWithDefault: true,
-            }).catch(() => {
-              const cleanPath = fileUri.uri.replace(/^file:\/\//, '');
-              FileOpener.open({
-                filePath: cleanPath,
-                contentType: 'application/vnd.android.package-archive',
-                mimeType: 'application/vnd.android.package-archive',
-                openWithDefault: true,
-              }).catch(console.error);
-            });
-          }
-        });
-      }
+      await promptInstallReadyModal(fileUri.uri);
     } else {
       // Descarga normal para navegadores web durante desarrollo
       const downloadUrl = window.URL.createObjectURL(apkBlob);

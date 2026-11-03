@@ -1,17 +1,42 @@
-import React, { useState, useMemo, useEffect } from 'react';
-import { Edit3, Save, Trash2, Check, Plus, BookOpen, AlertTriangle, Calendar, X, User, GraduationCap, Lock, Mail, Phone, CreditCard } from 'lucide-react';
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
+import {
+  Edit3,
+  Save,
+  Trash2,
+  Check,
+  Plus,
+  BookOpen,
+  AlertTriangle,
+  X,
+  User,
+  GraduationCap,
+  Lock,
+  Mail,
+  Phone,
+  CreditCard,
+  Building2,
+  Users,
+  SlidersHorizontal,
+  Search,
+  UserPlus,
+  Link2,
+  Unlink,
+  MapPin,
+  ChevronDown
+} from 'lucide-react';
 import Swal from 'sweetalert2';
 import { supabase } from '../../lib/supabase';
 import { useApp } from '../../context/AppContext';
 import { escapeHtml } from '../../utils/formatters';
-import { generateStudentCode } from '../../utils/studentCode';
 import WeeklyScheduleEditor from './WeeklyScheduleEditor';
+import AcademicLoadManagement from './AcademicLoadManagement';
+import AdminBanner, { BannerTabs } from './AdminBanner';
 
 const emptyCourse = { name: '', gradoId: '', section: '', salonId: '', directorId: '' };
 const emptySalon = { name: '', building: '' };
 const emptyGrado = { name: '', numericLevel: '' };
 const emptySubject = { name: '', icon: 'BookOpen', color: 'purple' };
-const emptyStudent = { name: '', documentNumber: '', studentCode: '', gradeId: '', guardianId: '', status: 'active' };
+const emptyStudent = { name: '', documentNumber: '', studentCode: '', gradeId: '', guardianId: '', guardianName: '', status: 'active' };
 const emptyUserFields = {
   fullName: '',
   email: '',
@@ -20,7 +45,7 @@ const emptyUserFields = {
   selectedSubjectIds: []
 };
 
-export default function AdminManagement({ activeSection, onTabChange }) {
+export default function AdminManagement({ activeSection, onTabChange, onOpenGradingModal, onOpenEnrollment }) {
   const {
     salones,
     grados,
@@ -29,7 +54,6 @@ export default function AdminManagement({ activeSection, onTabChange }) {
     teachers,
     guardians,
     students,
-    gradingSettings,
     saveSalon,
     removeSalon,
     saveGrado,
@@ -43,15 +67,10 @@ export default function AdminManagement({ activeSection, onTabChange }) {
     removeStudent,
     saveProfile,
     removeProfile,
-    saveGradingSettings,
     loadData
   } = useApp();
 
-  const [course, setCourse] = useState(emptyCourse);
-  const [salon, setSalon] = useState(emptySalon);
-  const [grado, setGrado] = useState(emptyGrado);
   const [subject, setSubject] = useState(emptySubject);
-  const [student, setStudent] = useState(emptyStudent);
   const [editing, setEditing] = useState(null);
 
   // Estados separados para creación superior vs edición en modal (Docentes y Acudientes)
@@ -67,27 +86,333 @@ export default function AdminManagement({ activeSection, onTabChange }) {
   const [isEditStudentModalOpen, setIsEditStudentModalOpen] = useState(false);
   const [isSubmittingStudentEdit, setIsSubmittingStudentEdit] = useState(false);
 
-  const [message, setMessage] = useState('');
-  const [prevGradingSettings, setPrevGradingSettings] = useState(gradingSettings);
-  const [grading, setGrading] = useState(gradingSettings);
+  // Estados para modales de Salones, Grados y Cursos (reemplazan los formularios inline)
+  const [isSalonModalOpen, setIsSalonModalOpen] = useState(false);
+  const [editingSalon, setEditingSalon] = useState(null);
+  const [salonFormData, setSalonFormData] = useState(emptySalon);
+  const [isSubmittingSalon, setIsSubmittingSalon] = useState(false);
 
-  if (gradingSettings !== prevGradingSettings) {
-    setPrevGradingSettings(gradingSettings);
-    setGrading(gradingSettings);
+  const [isGradoModalOpen, setIsGradoModalOpen] = useState(false);
+  const [editingGrado, setEditingGrado] = useState(null);
+  const [gradoFormData, setGradoFormData] = useState(emptyGrado);
+  const [isSubmittingGrado, setIsSubmittingGrado] = useState(false);
+
+  const [isCourseModalOpen, setIsCourseModalOpen] = useState(false);
+  const [editingCourse, setEditingCourse] = useState(null);
+  const [courseFormData, setCourseFormData] = useState(emptyCourse);
+  const [isSubmittingCourse, setIsSubmittingCourse] = useState(false);
+
+  // Filtros de navegación jerárquica para Salones y Cursos
+  const [selectedGradeFilter, setSelectedGradeFilter] = useState('all');
+  const [selectedBuildingFilter, setSelectedBuildingFilter] = useState('all');
+
+  // Pestañas y búsqueda para el Módulo Unificado de Familia
+  const [familySubTab, setFamilySubTab] = useState(() => {
+    if (activeSection === 'acudientes' || activeSection === 'guardians') return 'guardians';
+    return 'students';
+  });
+  const [studentSearch, setStudentSearch] = useState('');
+  const [guardianSearch, setGuardianSearch] = useState('');
+  const [expandedGuardianIds, setExpandedGuardianIds] = useState(() => new Set());
+
+  const toggleGuardianExpand = useCallback(guardianId => {
+    setExpandedGuardianIds(prev => {
+      const next = new Set(prev);
+      if (next.has(guardianId)) {
+        next.delete(guardianId);
+      } else {
+        next.add(guardianId);
+      }
+      return next;
+    });
+  }, []);
+
+  // Estados para el modal interactivo de vinculación de estudiantes a acudientes
+  const [linkingGuardian, setLinkingGuardian] = useState(null);
+  const [linkStudentSearch, setLinkStudentSearch] = useState('');
+  const [linkStudentFilter, setLinkStudentFilter] = useState('all'); // 'all' | 'unassigned' | 'linked'
+  const [isLinkingStudent, setIsLinkingStudent] = useState(false);
+
+  const [message, setMessage] = useState('');
+
+  const isSalones = activeSection === 'salones' || activeSection === 'courses' || activeSection === 'grades';
+  const isSubjects = activeSection === 'subjects' || activeSection === 'materias' || activeSection === 'plan-estudios';
+  const isAcademicLoad =
+    activeSection === 'carga-academica' ||
+    activeSection === 'gestion-academica' ||
+    activeSection === 'teachers' ||
+    activeSection === 'profesores';
+  const isSchedule = activeSection === 'schedule' || activeSection === 'horarios';
+  const isFamily =
+    activeSection === 'familia' ||
+    activeSection === 'estudiantes' ||
+    activeSection === 'students' ||
+    activeSection === 'acudientes' ||
+    activeSection === 'guardians';
+
+  const [salonesSubTab, setSalonesSubTab] = useState(() => {
+    if (activeSection === 'grades') return 'grades';
+    if (activeSection === 'salones') return 'salones';
+    return 'courses';
+  });
+
+  const [prevActiveSection, setPrevActiveSection] = useState(activeSection);
+  if (activeSection !== prevActiveSection) {
+    setPrevActiveSection(activeSection);
+    if (activeSection === 'grades') setSalonesSubTab('grades');
+    else if (activeSection === 'salones') setSalonesSubTab('salones');
+    else if (activeSection === 'courses') setSalonesSubTab('courses');
+    if (activeSection === 'acudientes' || activeSection === 'guardians') {
+      setFamilySubTab('guardians');
+    } else if (activeSection === 'estudiantes' || activeSection === 'students' || activeSection === 'familia') {
+      setFamilySubTab('students');
+    }
   }
+
+  // Cursos filtrados por el selector de grados (Píldoras)
+  const filteredCourses = useMemo(() => {
+    if (selectedGradeFilter === 'all') return grades;
+    return grades.filter(
+      g => g.gradoId === selectedGradeFilter || g.grado_id === selectedGradeFilter
+    );
+  }, [grades, selectedGradeFilter]);
+
+  // Bloques/Ubicaciones únicas extraídas de los salones
+  const uniqueBuildings = useMemo(() => {
+    const set = new Set();
+    salones.forEach(s => {
+      if (s.building && s.building.trim()) {
+        set.add(s.building.trim());
+      }
+    });
+    return Array.from(set);
+  }, [salones]);
+
+  // Salones filtrados por el selector de bloques (Píldoras)
+  const filteredSalones = useMemo(() => {
+    if (selectedBuildingFilter === 'all') return salones;
+    if (selectedBuildingFilter === 'unassigned') {
+      return salones.filter(s => !s.building || !s.building.trim());
+    }
+    return salones.filter(s => s.building && s.building.trim() === selectedBuildingFilter);
+  }, [salones, selectedBuildingFilter]);
+
+  // Estudiantes filtrados por búsqueda
+  const filteredStudents = useMemo(() => {
+    if (!studentSearch.trim()) return students;
+    const q = studentSearch.toLowerCase();
+    return students.filter(
+      s =>
+        s.name.toLowerCase().includes(q) ||
+        (s.studentCode && s.studentCode.toLowerCase().includes(q)) ||
+        (s.gradeName && s.gradeName.toLowerCase().includes(q)) ||
+        (s.guardianName && s.guardianName.toLowerCase().includes(q))
+    );
+  }, [students, studentSearch]);
+
+  // Acudientes filtrados por búsqueda
+  const filteredGuardians = useMemo(() => {
+    if (!guardianSearch.trim()) return guardians;
+    const q = guardianSearch.toLowerCase();
+    return guardians.filter(
+      g =>
+        (g.full_name && g.full_name.toLowerCase().includes(q)) ||
+        (g.name && g.name.toLowerCase().includes(q)) ||
+        (g.email && g.email.toLowerCase().includes(q)) ||
+        (g.phone && g.phone.includes(q)) ||
+        (g.documentNumber && g.documentNumber.includes(q)) ||
+        (g.document_number && g.document_number.includes(q))
+    );
+  }, [guardians, guardianSearch]);
+
+  // Vincular estudiante a un acudiente con reactividad inmediata
+  const handleLinkStudentToGuardian = async (studentId, guardianId) => {
+    try {
+      const studentObj = students.find(s => s.id === studentId);
+      const guardianObj = guardians.find(g => g.id === guardianId);
+
+      const { error } = await supabase
+        .from('estudiantes')
+        .update({ guardian_id: guardianId })
+        .eq('id', studentId);
+
+      if (error) throw error;
+      await loadData();
+
+      Swal.fire({
+        title: '¡Estudiante Vinculado!',
+        text: `Se vinculó a "${studentObj?.name || 'el estudiante'}" con el acudiente ${guardianObj?.full_name || 'acudiente'}.`,
+        icon: 'success',
+        timer: 1900,
+        showConfirmButton: false
+      });
+    } catch (err) {
+      Swal.fire({
+        title: 'Error al vincular',
+        text: err.message || 'No se pudo vincular el estudiante.',
+        icon: 'error'
+      });
+    }
+  };
+
+  // Desvincular estudiante de su acudiente
+  const handleUnlinkStudent = async studentId => {
+    const studentObj = students.find(s => s.id === studentId);
+    const result = await Swal.fire({
+      title: '¿Desvincular estudiante?',
+      text: `¿Deseas desvincular a "${studentObj?.name || 'el estudiante'}" de este acudiente?`,
+      icon: 'warning',
+      showCancelButton: true,
+      confirmButtonText: 'Sí, desvincular',
+      cancelButtonText: 'Cancelar',
+      confirmButtonColor: '#e11d48'
+    });
+    if (!result.isConfirmed) return;
+
+    try {
+      const { error } = await supabase
+        .from('estudiantes')
+        .update({ guardian_id: null })
+        .eq('id', studentId);
+
+      if (error) throw error;
+      await loadData();
+
+      Swal.fire({
+        title: 'Vínculo Retirado',
+        text: 'Se retiró la vinculación con el acudiente.',
+        icon: 'success',
+        timer: 1600,
+        showConfirmButton: false
+      });
+    } catch (err) {
+      Swal.fire({
+        title: 'Error al desvincular',
+        text: err.message || 'No se pudo retirar el vínculo.',
+        icon: 'error'
+      });
+    }
+  };
+
+  // Filtrado y gestión del Modal Interactivo de Vinculación de Estudiantes a Acudientes
+  const modalFilteredStudents = useMemo(() => {
+    if (!linkingGuardian) return [];
+    let list = students;
+
+    if (linkStudentFilter === 'unassigned') {
+      list = list.filter(s => !s.guardianId || s.guardianName === 'Sin acudiente');
+    } else if (linkStudentFilter === 'linked') {
+      list = list.filter(s => s.guardianId === linkingGuardian.id);
+    }
+
+    if (linkStudentSearch.trim()) {
+      const q = linkStudentSearch.toLowerCase().trim();
+      list = list.filter(
+        s =>
+          (s.name && s.name.toLowerCase().includes(q)) ||
+          (s.documentNumber && s.documentNumber.toLowerCase().includes(q)) ||
+          (s.document_number && s.document_number.toLowerCase().includes(q)) ||
+          (s.studentCode && s.studentCode.toLowerCase().includes(q)) ||
+          (s.gradeName && s.gradeName.toLowerCase().includes(q)) ||
+          (s.guardianName && s.guardianName.toLowerCase().includes(q))
+      );
+    }
+
+    return list;
+  }, [students, linkingGuardian, linkStudentSearch, linkStudentFilter]);
+
+  const modalCounts = useMemo(() => {
+    if (!linkingGuardian) return { all: 0, unassigned: 0, linked: 0 };
+    let unassigned = 0;
+    let linked = 0;
+    for (const s of students) {
+      if (s.guardianId === linkingGuardian.id) linked++;
+      else if (!s.guardianId || s.guardianName === 'Sin acudiente') unassigned++;
+    }
+    return { all: students.length, unassigned, linked };
+  }, [students, linkingGuardian]);
+
+  const handleOpenLinkStudentModal = guardian => {
+    setLinkingGuardian(guardian);
+    setLinkStudentSearch('');
+    setLinkStudentFilter('all');
+  };
+
+  const handleCloseLinkStudentModal = useCallback(() => {
+    if (isLinkingStudent) return;
+    setLinkingGuardian(null);
+    setLinkStudentSearch('');
+    setLinkStudentFilter('all');
+  }, [isLinkingStudent]);
+
+  const handleConfirmLinkStudent = async studentObj => {
+    if (!linkingGuardian || isLinkingStudent) return;
+
+    if (
+      studentObj.guardianId &&
+      studentObj.guardianId !== linkingGuardian.id &&
+      studentObj.guardianName &&
+      studentObj.guardianName !== 'Sin acudiente'
+    ) {
+      const result = await Swal.fire({
+        title: '¿Reasignar estudiante?',
+        text: `"${studentObj.name}" actualmente tiene a "${studentObj.guardianName}" como acudiente. ¿Deseas vincularlo a ${linkingGuardian.name || linkingGuardian.full_name}?`,
+        icon: 'question',
+        showCancelButton: true,
+        confirmButtonText: 'Sí, reasignar',
+        cancelButtonText: 'Cancelar',
+        confirmButtonColor: '#9333ea',
+        cancelButtonColor: '#64748b'
+      });
+      if (!result.isConfirmed) return;
+    }
+
+    setIsLinkingStudent(true);
+    try {
+      await handleLinkStudentToGuardian(studentObj.id, linkingGuardian.id);
+      setExpandedGuardianIds(prev => {
+        const next = new Set(prev);
+        next.add(linkingGuardian.id);
+        return next;
+      });
+    } finally {
+      setIsLinkingStudent(false);
+    }
+  };
 
   const [editingSections, setEditingSections] = useState({
     structure: false,
     teachers: false,
     guardians: false,
     subjects: false,
-    students: false
+    students: false,
+    courses: false,
+    salones: false,
+    grades: false
   });
 
-  const isEditing = editingSections[activeSection];
-  const isProfileSection = activeSection === 'teachers' || activeSection === 'guardians';
+  const activeEditKey = isSalones
+    ? salonesSubTab
+    : isFamily
+      ? familySubTab
+      : isSubjects
+        ? 'subjects'
+        : activeSection;
+
+  const isEditing = editingSections[activeEditKey] || false;
   const toggleEditing = () =>
-    setEditingSections(current => ({ ...current, [activeSection]: !current[activeSection] }));
+    setEditingSections(current => ({ ...current, [activeEditKey]: !current[activeEditKey] }));
+
+  // Resolución de acudiente vinculado en modal de edición de estudiante
+  const linkedGuardianForStudentEdit = useMemo(() => {
+    if (!editStudentData.guardianId && !editStudentData.guardianName) return null;
+    return guardians.find(g => g.id === editStudentData.guardianId) ||
+      guardians.find(g => g.full_name === editStudentData.guardianName) ||
+      null;
+  }, [guardians, editStudentData.guardianId, editStudentData.guardianName]);
+
+  const guardianDisplayNameForStudentEdit = linkedGuardianForStudentEdit?.full_name ||
+    (editStudentData.guardianName && editStudentData.guardianName !== 'Sin acudiente' ? editStudentData.guardianName : null);
 
   // Validación de unicidad de materia en tiempo real
   const isSubjectDuplicate = useMemo(() => {
@@ -142,6 +467,8 @@ export default function AdminManagement({ activeSection, onTabChange }) {
     }
   };
 
+
+
   const handleSubjectSubmit = async event => {
     event.preventDefault();
     if (isSubjectDuplicate) {
@@ -159,25 +486,6 @@ export default function AdminManagement({ activeSection, onTabChange }) {
       setEditing(null);
     }
   };
-
-  // Manejo de teclado (Escape) y scroll lock para los modales de edición
-  useEffect(() => {
-    const isAnyModalOpen = isEditModalOpen || isEditStudentModalOpen;
-    if (!isAnyModalOpen) return undefined;
-    const handleKeyDown = e => {
-      if (e.key === 'Escape') {
-        if (isEditModalOpen && !isSubmittingEdit) handleCloseEditModal();
-        if (isEditStudentModalOpen && !isSubmittingStudentEdit) handleCloseEditStudentModal();
-      }
-    };
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    window.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.body.style.overflow = prevOverflow;
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [isEditModalOpen, isSubmittingEdit, isEditStudentModalOpen, isSubmittingStudentEdit]);
 
   // Apertura del modal de edición sin tocar el formulario superior de creación
   const handleOpenEditUserModal = (item, role) => {
@@ -197,12 +505,12 @@ export default function AdminManagement({ activeSection, onTabChange }) {
     setIsEditModalOpen(true);
   };
 
-  const handleCloseEditModal = () => {
+  const handleCloseEditModal = useCallback(() => {
     if (isSubmittingEdit) return;
     setIsEditModalOpen(false);
     setEditingUser(null);
     setEditFormData(emptyUserFields);
-  };
+  }, [isSubmittingEdit]);
 
   // Guardar cambios desde el modal emergente
   const handleSaveEditUser = async event => {
@@ -329,7 +637,7 @@ export default function AdminManagement({ activeSection, onTabChange }) {
   // Creación exclusiva de nuevos usuarios desde el panel superior
   const handleCreateUser = async event => {
     event.preventDefault();
-    const requestedRole = activeSection === 'guardians' ? 'guardian' : 'teacher';
+    const requestedRole = isGuardians ? 'guardian' : 'teacher';
 
     if (!createFormData.documentNumber.trim()) {
       setMessage('El número de documento (cédula) es obligatorio para asignar la contraseña inicial.');
@@ -396,7 +704,7 @@ export default function AdminManagement({ activeSection, onTabChange }) {
     }
   };
 
-  // Apertura del modal de edición de estudiante (código escolar ineditable)
+  // Apertura del modal de edición de estudiante (código escolar y acudiente ineditables)
   const handleOpenEditStudentModal = item => {
     setEditingStudent({
       id: item.id,
@@ -404,21 +712,52 @@ export default function AdminManagement({ activeSection, onTabChange }) {
     });
     setEditStudentData({
       name: item.name || '',
-      documentNumber: item.documentNumber || '',
+      documentNumber: item.documentNumber || item.document_number || '',
       studentCode: item.studentCode || '',
       gradeId: item.gradeId || '',
       guardianId: item.guardianId || guardians.find(g => g.full_name === item.guardianName)?.id || '',
+      guardianName: item.guardianName || '',
       status: item.status === 'Inactivo' || item.status === 'inactive' ? 'inactive' : 'active'
     });
     setIsEditStudentModalOpen(true);
   };
 
-  const handleCloseEditStudentModal = () => {
+  const handleCloseEditStudentModal = useCallback(() => {
     if (isSubmittingStudentEdit) return;
     setIsEditStudentModalOpen(false);
     setEditingStudent(null);
     setEditStudentData(emptyStudent);
-  };
+  }, [isSubmittingStudentEdit]);
+
+  // Manejo de teclado (Escape) y scroll lock para los modales de edición y vinculación
+  useEffect(() => {
+    const isAnyModalOpen = isEditModalOpen || isEditStudentModalOpen || Boolean(linkingGuardian);
+    if (!isAnyModalOpen) return undefined;
+    const handleKeyDown = e => {
+      if (e.key === 'Escape') {
+        if (isEditModalOpen && !isSubmittingEdit) handleCloseEditModal();
+        if (isEditStudentModalOpen && !isSubmittingStudentEdit) handleCloseEditStudentModal();
+        if (linkingGuardian && !isLinkingStudent) handleCloseLinkStudentModal();
+      }
+    };
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [
+    isEditModalOpen,
+    isSubmittingEdit,
+    isEditStudentModalOpen,
+    isSubmittingStudentEdit,
+    linkingGuardian,
+    isLinkingStudent,
+    handleCloseEditModal,
+    handleCloseEditStudentModal,
+    handleCloseLinkStudentModal
+  ]);
 
   // Guardar cambios del estudiante desde el modal emergente
   const handleSaveEditStudent = async event => {
@@ -435,20 +774,20 @@ export default function AdminManagement({ activeSection, onTabChange }) {
       return;
     }
 
-    if (!editStudentData.gradeId) {
+    if (!editStudentData.documentNumber?.trim()) {
       Swal.fire({
-        title: 'Curso requerido',
-        text: 'Debes asignar un curso al estudiante.',
+        title: 'Documento requerido',
+        text: 'El número de documento (DNI) es obligatorio.',
         icon: 'warning',
         confirmButtonColor: '#9333ea'
       });
       return;
     }
 
-    if (!editStudentData.guardianId) {
+    if (!editStudentData.gradeId) {
       Swal.fire({
-        title: 'Acudiente requerido',
-        text: 'Debes asignar un acudiente al estudiante.',
+        title: 'Curso requerido',
+        text: 'Debes asignar un curso al estudiante.',
         icon: 'warning',
         confirmButtonColor: '#9333ea'
       });
@@ -461,9 +800,9 @@ export default function AdminManagement({ activeSection, onTabChange }) {
         {
           name: editStudentData.name.trim(),
           studentCode: editStudentData.studentCode, // Código institucional original ineditable
-          documentNumber: editStudentData.documentNumber?.trim() || null,
+          documentNumber: editStudentData.documentNumber.trim(),
           gradeId: editStudentData.gradeId,
-          guardianId: editStudentData.guardianId,
+          guardianId: editStudentData.guardianId || null,
           status: editStudentData.status || 'active'
         },
         editingStudent.id
@@ -521,15 +860,271 @@ export default function AdminManagement({ activeSection, onTabChange }) {
     }
   };
 
+  const handleRemoveSalon = async item => {
+    const salonName = item.name || 'este salón';
+    const assignedCourses = grades.filter(c => c.salonId === item.id || c.salon === item.name);
+    const warningText = assignedCourses.length > 0
+      ? `Actualmente está asignado a: <b>${assignedCourses.map(c => escapeHtml(c.name)).join(', ')}</b>. Los cursos quedarán sin aula asignada.`
+      : 'Esta acción liberará el espacio físico en el plantel.';
+
+    const result = await Swal.fire({
+      title: '¿Eliminar salón?',
+      html: `¿Estás seguro de que deseas eliminar <b>${escapeHtml(salonName)}</b>?<br/><span class="text-xs text-rose-500 font-medium">${warningText}</span>`,
+      icon: 'warning',
+      showCancelButton: true,
+      confirmButtonText: 'Sí, eliminar',
+      cancelButtonText: 'Cancelar',
+      confirmButtonColor: '#e11d48',
+      cancelButtonColor: '#94a3b8'
+    });
+
+    if (result.isConfirmed) {
+      const ok = await run(async () => {
+        await removeSalon(item.id);
+      });
+      if (ok) {
+        Swal.fire({
+          title: 'Salón eliminado',
+          text: `"${salonName}" fue eliminado correctamente.`,
+          icon: 'success',
+          timer: 1800,
+          showConfirmButton: false
+        });
+      }
+    }
+  };
+
+  const handleRemoveGrado = async item => {
+    const gradoName = item.name || 'este grado';
+    const coursesInGrade = grades.filter(c => c.gradoId === item.id || c.grado_id === item.id);
+    if (coursesInGrade.length > 0) {
+      Swal.fire({
+        title: 'No se puede eliminar',
+        html: `El grado <b>${escapeHtml(gradoName)}</b> tiene <b>${coursesInGrade.length} curso(s)</b> vinculado(s):<br/><span class="text-xs text-slate-600">${coursesInGrade.map(c => escapeHtml(c.name)).join(', ')}</span>.<br/><br/><span class="text-xs text-purple-700 font-medium">Reasigna o elimina los cursos antes de borrar el grado.</span>`,
+        icon: 'error'
+      });
+      return;
+    }
+
+    const result = await Swal.fire({
+      title: '¿Eliminar grado?',
+      html: `¿Estás seguro de que deseas eliminar el grado <b>${escapeHtml(gradoName)}</b>?`,
+      icon: 'warning',
+      showCancelButton: true,
+      confirmButtonText: 'Sí, eliminar',
+      cancelButtonText: 'Cancelar',
+      confirmButtonColor: '#e11d48',
+      cancelButtonColor: '#94a3b8'
+    });
+
+    if (result.isConfirmed) {
+      const ok = await run(async () => {
+        await removeGrado(item.id);
+      });
+      if (ok) {
+        Swal.fire({
+          title: 'Grado eliminado',
+          text: `"${gradoName}" fue eliminado correctamente.`,
+          icon: 'success',
+          timer: 1800,
+          showConfirmButton: false
+        });
+      }
+    }
+  };
+
+  const handleRemoveCourse = async item => {
+    const courseName = item.name || `Sección ${item.section}`;
+    const studentCount = item.totalStudents || 0;
+    const warningText = studentCount > 0
+      ? `Hay <b>${studentCount} estudiante(s)</b> matriculado(s) en este curso.`
+      : 'Esta acción eliminará el curso institucional permanentemente.';
+
+    const result = await Swal.fire({
+      title: '¿Eliminar curso?',
+      html: `¿Estás seguro de que deseas eliminar <b>${escapeHtml(courseName)}</b>?<br/><span class="text-xs text-rose-500 font-medium">${warningText}</span>`,
+      icon: 'warning',
+      showCancelButton: true,
+      confirmButtonText: 'Sí, eliminar',
+      cancelButtonText: 'Cancelar',
+      confirmButtonColor: '#e11d48',
+      cancelButtonColor: '#94a3b8'
+    });
+
+    if (result.isConfirmed) {
+      const ok = await run(async () => {
+        await removeCourse(item.id);
+      });
+      if (ok) {
+        Swal.fire({
+          title: 'Curso eliminado',
+          text: `"${courseName}" fue eliminado correctamente.`,
+          icon: 'success',
+          timer: 1800,
+          showConfirmButton: false
+        });
+      }
+    }
+  };
+
+  // Handlers para modal de Salones
+  const handleOpenCreateSalonModal = () => {
+    setEditingSalon(null);
+    setSalonFormData(emptySalon);
+    setIsSalonModalOpen(true);
+  };
+
+  const handleOpenEditSalonModal = item => {
+    setEditingSalon(item);
+    setSalonFormData({
+      name: item.name || '',
+      building: item.building || ''
+    });
+    setIsSalonModalOpen(true);
+  };
+
+  const handleCloseSalonModal = () => {
+    if (isSubmittingSalon) return;
+    setIsSalonModalOpen(false);
+    setEditingSalon(null);
+    setSalonFormData(emptySalon);
+  };
+
+  const handleSaveSalon = async e => {
+    e.preventDefault();
+    if (!salonFormData.name?.trim() || !salonFormData.building?.trim()) return;
+    setIsSubmittingSalon(true);
+    try {
+      const ok = await run(async () => {
+        await saveSalon(salonFormData, editingSalon ? editingSalon.id : null);
+      });
+      if (ok) {
+        setIsSalonModalOpen(false);
+        setEditingSalon(null);
+        setSalonFormData(emptySalon);
+        Swal.fire({
+          title: editingSalon ? 'Salón actualizado' : 'Salón creado',
+          text: `"${salonFormData.name}" fue ${editingSalon ? 'actualizado' : 'creado'} exitosamente.`,
+          icon: 'success',
+          timer: 1800,
+          showConfirmButton: false
+        });
+      }
+    } finally {
+      setIsSubmittingSalon(false);
+    }
+  };
+
+  // Handlers para modal de Grados
+  const handleOpenCreateGradoModal = () => {
+    setEditingGrado(null);
+    setGradoFormData(emptyGrado);
+    setIsGradoModalOpen(true);
+  };
+
+  const handleOpenEditGradoModal = item => {
+    setEditingGrado(item);
+    setGradoFormData({
+      name: item.name || '',
+      numericLevel: item.numeric_level || item.numericLevel || ''
+    });
+    setIsGradoModalOpen(true);
+  };
+
+  const handleCloseGradoModal = () => {
+    if (isSubmittingGrado) return;
+    setIsGradoModalOpen(false);
+    setEditingGrado(null);
+    setGradoFormData(emptyGrado);
+  };
+
+  const handleSaveGrado = async e => {
+    e.preventDefault();
+    if (!gradoFormData.name?.trim() || !gradoFormData.numericLevel) return;
+    setIsSubmittingGrado(true);
+    try {
+      const ok = await run(async () => {
+        await saveGrado(gradoFormData, editingGrado ? editingGrado.id : null);
+      });
+      if (ok) {
+        setIsGradoModalOpen(false);
+        setEditingGrado(null);
+        setGradoFormData(emptyGrado);
+        Swal.fire({
+          title: editingGrado ? 'Grado actualizado' : 'Grado creado',
+          text: `"${gradoFormData.name}" fue ${editingGrado ? 'actualizado' : 'creado'} exitosamente.`,
+          icon: 'success',
+          timer: 1800,
+          showConfirmButton: false
+        });
+      }
+    } finally {
+      setIsSubmittingGrado(false);
+    }
+  };
+
+  // Handlers para modal de Cursos
+  const handleOpenCreateCourseModal = () => {
+    setEditingCourse(null);
+    setCourseFormData({
+      ...emptyCourse,
+      gradoId: selectedGradeFilter !== 'all' ? selectedGradeFilter : ''
+    });
+    setIsCourseModalOpen(true);
+  };
+
+  const handleOpenEditCourseModal = item => {
+    setEditingCourse(item);
+    setCourseFormData({
+      name: item.name || '',
+      gradoId: item.gradoId || item.grado_id || '',
+      section: item.section || '',
+      salonId: item.salonId || item.salon_id || '',
+      directorId: item.directorId || item.director_id || ''
+    });
+    setIsCourseModalOpen(true);
+  };
+
+  const handleCloseCourseModal = () => {
+    if (isSubmittingCourse) return;
+    setIsCourseModalOpen(false);
+    setEditingCourse(null);
+    setCourseFormData(emptyCourse);
+  };
+
+  const handleSaveCourse = async e => {
+    e.preventDefault();
+    if (!courseFormData.gradoId || !courseFormData.section?.trim() || !courseFormData.salonId) return;
+    setIsSubmittingCourse(true);
+    try {
+      const ok = await run(async () => {
+        await saveCourse(courseFormData, editingCourse ? editingCourse.id : null);
+      });
+      if (ok) {
+        setIsCourseModalOpen(false);
+        setEditingCourse(null);
+        setCourseFormData(emptyCourse);
+        Swal.fire({
+          title: editingCourse ? 'Curso actualizado' : 'Curso creado',
+          text: `Curso "${courseFormData.section}" fue ${editingCourse ? 'actualizado' : 'creado'} exitosamente.`,
+          icon: 'success',
+          timer: 1800,
+          showConfirmButton: false
+        });
+      }
+    } finally {
+      setIsSubmittingCourse(false);
+    }
+  };
+
   return (
     <div className="space-y-5">
       {message && (
         <div
-          className={`flex items-center justify-between rounded-2xl px-4 py-3 text-xs font-semibold ${
-            message.includes('correctamente')
-              ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-              : 'bg-rose-50 text-rose-800 border border-rose-200'
-          }`}
+          className={`flex items-center justify-between rounded-2xl px-4 py-3 text-xs font-semibold ${message.includes('correctamente')
+            ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+            : 'bg-rose-50 text-rose-800 border border-rose-200'
+            }`}
         >
           <span>{message}</span>
           <button
@@ -544,306 +1139,495 @@ export default function AdminManagement({ activeSection, onTabChange }) {
 
       <div className="grid grid-cols-1 gap-5 w-full min-w-0 max-w-full">
         {/* ============================================================ */}
-        {/* GRADOS */}
+        {/* SELECTOR DE SUBSECCIONES (SALONES, CURSOS Y GRADOS) */}
         {/* ============================================================ */}
-        {activeSection === 'grades' && (
-          <section className="rounded-3xl border border-purple-100 bg-white p-4 sm:p-5 shadow-xs w-full min-w-0 max-w-full">
-            <div className="mb-4 flex items-center justify-between gap-2">
-              <div className="min-w-0 flex-1">
-                <h3 className="font-black text-slate-900">Grados</h3>
-                <p className="text-xs text-slate-500">Niveles académicos como Séptimo, Octavo y Noveno.</p>
-              </div>
-              <button
-                type="button"
-                onClick={toggleEditing}
-                className={`rounded-xl p-2 shrink-0 ${
-                  isEditing ? 'bg-purple-100 text-purple-700' : 'text-slate-500 hover:bg-slate-100'
-                }`}
-                aria-label="Editar grados"
-              >
-                <Edit3 className="h-4 w-4" />
-              </button>
-            </div>
-            {isEditing && (
-              <form
-                onSubmit={event => {
-                  event.preventDefault();
-                  run(() => saveGrado(grado, editing?.type === 'grado' ? editing.id : null));
-                }}
-                className="mb-4 grid grid-cols-1 sm:grid-cols-[1fr_150px_auto] gap-2"
-              >
-                <input
-                  required
-                  placeholder="Nombre del grado"
-                  value={grado.name}
-                  onChange={event => setGrado({ ...grado, name: event.target.value })}
-                  className="rounded-xl border border-slate-200 px-3 py-2 text-sm"
-                />
-                <input
-                  required
-                  type="number"
-                  min="1"
-                  max="12"
-                  placeholder="Nivel"
-                  value={grado.numericLevel}
-                  onChange={event => setGrado({ ...grado, numericLevel: event.target.value })}
-                  className="rounded-xl border border-slate-200 px-3 py-2 text-sm"
-                />
-                <button className="rounded-xl bg-purple-600 px-3 py-2 text-xs font-bold text-white">
-                  Guardar grado
-                </button>
-              </form>
-            )}
-            <div className="space-y-2">
-              {grados.map(item => (
-                <div key={item.id} className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2">
-                  <span className="text-sm font-semibold text-slate-800">
-                    {item.name} <small className="font-normal text-slate-500">Nivel {item.numeric_level}</small>
-                  </span>
-                  {isEditing && (
-                    <span className="flex gap-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setGrado({ name: item.name, numericLevel: item.numeric_level });
-                          setEditing({ type: 'grado', id: item.id });
-                        }}
-                        className="rounded-lg p-1.5 text-purple-700"
-                        aria-label="Editar grado"
-                      >
-                        <Edit3 className="h-4 w-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => run(() => removeGrado(item.id))}
-                        className="rounded-lg p-1.5 text-rose-600"
-                        aria-label="Eliminar grado"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </span>
-                  )}
-                </div>
-              ))}
-            </div>
-          </section>
+        {isSalones && (
+          <AdminBanner
+            icon={Building2}
+            category="Infraestructura y Espacios"
+            title="Salones y Cursos"
+            subtitle="Gestión de grados escolares, cursos asignados y salones físicos."
+          >
+            <BannerTabs
+              tabs={[
+                { id: 'courses', label: `Cursos (${grades.length})` },
+                { id: 'salones', label: `Salones Físicos (${salones.length})` },
+                { id: 'grades', label: `Grados (${grados.length})` }
+              ]}
+              active={salonesSubTab}
+              onChange={setSalonesSubTab}
+            />
+          </AdminBanner>
         )}
 
         {/* ============================================================ */}
-        {/* SALONES */}
+        {/* SALONES FÍSICOS (GRID DE TARJETAS Y FILTRO POR BLOQUE)       */}
         {/* ============================================================ */}
-        {activeSection === 'salones' && (
-          <section className="rounded-3xl border border-purple-100 bg-white p-4 sm:p-5 shadow-xs w-full min-w-0 max-w-full">
-            <div className="mb-4 flex items-center justify-between gap-2">
+        {isSalones && salonesSubTab === 'salones' && (
+          <section className="rounded-3xl border border-purple-100 bg-white p-4 sm:p-6 shadow-xs w-full min-w-0 max-w-full space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-purple-50">
               <div className="min-w-0 flex-1">
-                <h3 className="font-black text-slate-900">Salones</h3>
-                <p className="text-xs text-slate-500">Espacios físicos, bloques y pisos.</p>
+                <h3 className="font-black text-slate-900 text-base sm:text-lg flex items-center gap-2">
+                  <Building2 className="w-5 h-5 text-purple-600 shrink-0" />
+                  <span>Directorio de Espacios y Salones Físicos</span>
+                </h3>
               </div>
               <button
                 type="button"
-                onClick={toggleEditing}
-                className={`rounded-xl p-2 shrink-0 ${
-                  isEditing ? 'bg-purple-100 text-purple-700' : 'text-slate-500 hover:bg-slate-100'
-                }`}
-                aria-label="Editar salones"
+                onClick={handleOpenCreateSalonModal}
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2.5 sm:py-2 rounded-xl text-xs font-bold transition-all cursor-pointer shrink-0 bg-purple-600 hover:bg-purple-700 text-white shadow-xs hover:shadow-md"
+                aria-label="Crear nuevo salón"
               >
-                <Edit3 className="h-4 w-4" />
+                <Plus className="h-4 w-4" />
+                <span>Nuevo Salón</span>
               </button>
             </div>
-            {isEditing && (
-              <form
-                onSubmit={event => {
-                  event.preventDefault();
-                  run(() => saveSalon(salon, editing?.type === 'salon' ? editing.id : null));
-                }}
-                className="mb-4 grid grid-cols-1 sm:grid-cols-[1fr_1fr_auto] gap-2"
-              >
-                <input
-                  required
-                  placeholder="Nombre del salón"
-                  value={salon.name}
-                  onChange={event => setSalon({ ...salon, name: event.target.value })}
-                  className="rounded-xl border border-slate-200 px-3 py-2 text-sm"
-                />
-                <input
-                  placeholder="Bloque / piso"
-                  value={salon.building}
-                  onChange={event => setSalon({ ...salon, building: event.target.value })}
-                  className="rounded-xl border border-slate-200 px-3 py-2 text-sm"
-                />
-                <button className="rounded-xl bg-purple-600 px-3 py-2 text-xs font-bold text-white">
-                  Guardar salón
-                </button>
-              </form>
-            )}
-            <div className="space-y-2">
-              {salones.map(item => (
-                <div key={item.id} className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2">
-                  <span className="text-sm font-semibold text-slate-800">
-                    {item.name} <small className="font-normal text-slate-500">· {item.building}</small>
-                  </span>
-                  {isEditing && (
-                    <span className="flex gap-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSalon({ name: item.name, building: item.building || '' });
-                          setEditing({ type: 'salon', id: item.id });
-                        }}
-                        className="rounded-lg p-1.5 text-purple-700"
-                        aria-label="Editar salón"
-                      >
-                        <Edit3 className="h-4 w-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => run(() => removeSalon(item.id))}
-                        className="rounded-lg p-1.5 text-rose-600"
-                        aria-label="Eliminar salón"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </span>
-                  )}
-                </div>
-              ))}
-            </div>
-          </section>
-        )}
 
-        {/* ============================================================ */}
-        {/* CURSOS */}
-        {/* ============================================================ */}
-        {activeSection === 'courses' && (
-          <section className="rounded-3xl border border-purple-100 bg-white p-4 sm:p-5 shadow-xs w-full min-w-0 max-w-full">
-            <div className="mb-4 flex items-center justify-between gap-2">
-              <div className="min-w-0 flex-1">
-                <h3 className="font-black text-slate-900">Cursos</h3>
-                <p className="text-xs text-slate-500">Grado, sección, salón y director.</p>
-              </div>
+            {/* Selector Segmentado de Bloques / Pisos (Estilo Píldoras, desplazable en móvil) */}
+            <div className="flex items-center gap-1.5 p-1 bg-purple-50/70 rounded-2xl border border-purple-100 w-full sm:w-fit overflow-x-auto no-scrollbar">
               <button
                 type="button"
-                onClick={toggleEditing}
-                className={`rounded-xl p-2 shrink-0 ${
-                  isEditing ? 'bg-purple-100 text-purple-700' : 'text-slate-500 hover:bg-slate-100'
-                }`}
-                aria-label="Editar cursos"
+                onClick={() => setSelectedBuildingFilter('all')}
+                className={`shrink-0 whitespace-nowrap px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${selectedBuildingFilter === 'all'
+                  ? 'bg-purple-600 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-purple-700'
+                  }`}
               >
-                <Edit3 className="h-4 w-4" />
+                Todos ({salones.length})
               </button>
-            </div>
-            {isEditing && (
-              <form
-                onSubmit={event => {
-                  event.preventDefault();
-                  run(() => saveCourse(course, editing?.type === 'course' ? editing.id : null));
-                }}
-                className="space-y-2"
-              >
-                <div className="grid grid-cols-2 gap-2">
-                  <select
-                    required
-                    value={course.gradoId}
-                    onChange={event => setCourse({ ...course, gradoId: event.target.value })}
-                    className="rounded-xl border border-slate-200 px-3 py-2 text-sm"
+              {uniqueBuildings.map(b => {
+                const count = salones.filter(s => s.building && s.building.trim() === b).length;
+                return (
+                  <button
+                    key={b}
+                    type="button"
+                    onClick={() => setSelectedBuildingFilter(b)}
+                    className={`shrink-0 whitespace-nowrap px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${selectedBuildingFilter === b
+                      ? 'bg-purple-600 text-white shadow-xs'
+                      : 'text-slate-600 hover:text-purple-700'
+                      }`}
                   >
-                    <option value="">Grado</option>
-                    {grados.map(item => (
-                      <option key={item.id} value={item.id}>
-                        {item.name}
-                      </option>
-                    ))}
-                  </select>
-                  <input
-                    required
-                    placeholder="Sección (A, B...)"
-                    value={course.section}
-                    onChange={event => setCourse({ ...course, section: event.target.value })}
-                    className="rounded-xl border border-slate-200 px-3 py-2 text-sm"
-                  />
-                </div>
-                <select
-                  required
-                  value={course.salonId}
-                  onChange={event => setCourse({ ...course, salonId: event.target.value })}
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+                    {b} ({count})
+                  </button>
+                );
+              })}
+              {salones.some(s => !s.building || !s.building.trim()) && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedBuildingFilter('unassigned')}
+                  className={`shrink-0 whitespace-nowrap px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${selectedBuildingFilter === 'unassigned'
+                    ? 'bg-purple-600 text-white shadow-xs'
+                    : 'text-slate-600 hover:text-purple-700'
+                    }`}
                 >
-                  <option value="">Seleccionar salón físico</option>
-                  {salones.map(item => (
-                    <option key={item.id} value={item.id}>
-                      {item.name} · {item.building}
-                    </option>
-                  ))}
-                </select>
-                <button className="flex items-center gap-2 rounded-xl bg-slate-900 px-3 py-2 text-xs font-bold text-white">
-                  <Save className="h-4 w-4" />
-                  Guardar curso
+                  Sin Bloque ({salones.filter(s => !s.building || !s.building.trim()).length})
                 </button>
-              </form>
-            )}
-            <div className="mt-4 space-y-2">
-              {grades.map(item => (
-                <div key={item.id} className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2">
-                  <span className="text-sm font-semibold text-slate-800">
-                    {item.name} <small className="font-normal text-slate-500">· {item.salon}</small>
-                  </span>
-                  {isEditing && (
-                    <span className="flex gap-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setCourse({
-                            gradoId: item.gradoId || '',
-                            section: item.section || '',
-                            salonId: item.salonId || '',
-                            directorId: item.directorId || ''
-                          });
-                          setEditing({ type: 'course', id: item.id });
-                        }}
-                        className="rounded-lg p-1.5 text-purple-700 hover:bg-purple-100"
-                        aria-label="Editar curso"
-                      >
-                        <Edit3 className="h-4 w-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => run(() => removeCourse(item.id))}
-                        className="rounded-lg p-1.5 text-rose-600 hover:bg-rose-50"
-                        aria-label="Eliminar curso"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </span>
-                  )}
-                </div>
-              ))}
+              )}
             </div>
+
+            {/* Grid de Tarjetas de Salones Físicos */}
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {filteredSalones.map(item => {
+                const assignedCourses = grades.filter(
+                  c => c.salonId === item.id || c.salon === item.name
+                );
+
+                return (
+                  <div
+                    key={item.id}
+                    className="bg-white rounded-3xl border border-purple-100/90 p-5 shadow-xs hover:border-purple-300 hover:shadow-md transition-all flex flex-col justify-between space-y-4"
+                  >
+                    <div className="space-y-3">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+
+                          <h4 className="text-lg font-black text-slate-900 truncate">
+                            {item.name}
+                          </h4>
+                        </div>
+
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEditSalonModal(item)}
+                            className="p-1.5 rounded-xl text-purple-700 hover:bg-purple-100 transition-colors cursor-pointer"
+                            title="Editar salón"
+                          >
+                            <Edit3 className="h-4 w-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveSalon(item)}
+                            className="p-1.5 rounded-xl text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+                            title="Eliminar salón"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Detalles: Ubicación y Capacidad / Asignación */}
+                      <div className="space-y-2 pt-2 border-t border-purple-50 text-xs">
+                        <div className="flex items-center gap-2 text-slate-600 bg-slate-50 p-2.5 rounded-2xl">
+                          <MapPin className="w-4 h-4 text-purple-600 shrink-0" />
+                          <div className="min-w-0">
+                            <span className="text-[10px] uppercase font-bold text-slate-400 block">Ubicación</span>
+                            <span className="font-bold text-slate-800 truncate block">
+                              {item.building ? `${item.building}` : 'Ubicación estándar'}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 text-slate-600 bg-slate-50 p-2.5 rounded-2xl">
+                          <Users className="w-4 h-4 text-purple-600 shrink-0" />
+                          <div className="min-w-0">
+                            <span className="text-[10px] uppercase font-bold text-slate-400 block">Asignación</span>
+                            <span className="font-bold text-slate-800 truncate block">
+                              {assignedCourses.length > 0
+                                ? `Curso asignado: ${assignedCourses.map(c => c.name).join(', ')}`
+                                : ''}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+
+                  </div>
+                );
+              })}
+            </div>
+
+            {filteredSalones.length === 0 && (
+              <div className="py-12 text-center space-y-2">
+                <div className="w-12 h-12 rounded-2xl bg-purple-50 text-purple-600 flex items-center justify-center mx-auto">
+                  <Building2 className="w-6 h-6" />
+                </div>
+                <p className="font-bold text-slate-800 text-sm">No hay salones registrados en este bloque</p>
+                <p className="text-xs text-slate-500 max-w-sm mx-auto">
+                  Haz clic en "+ Nuevo Salón" o selecciona otro bloque en las píldoras superiores.
+                </p>
+              </div>
+            )}
           </section>
         )}
 
         {/* ============================================================ */}
-        {/* MATERIAS Y ASIGNACIONES (REDISEÑADO) */}
+        {/* GRADOS (GRID DE TARJETAS Y DATOS AGREGADOS)                   */}
         {/* ============================================================ */}
-        {activeSection === 'subjects' && (
-          <div className="space-y-6 w-full min-w-0 max-w-full">
-            <section className="rounded-3xl border border-purple-100 bg-white p-4 sm:p-5 shadow-xs w-full min-w-0 max-w-full">
-              <div className="mb-4 flex items-center justify-between gap-2">
-                <div className="min-w-0 flex-1">
-                  <h3 className="font-black text-slate-900">Materias del Plan de Estudios</h3>
-                  <p className="text-xs text-slate-500">
-                    Define las asignaturas oficiales. Las materias se vinculan a profesores en la pestaña{' '}
-                    <strong>Profesores</strong>.
-                  </p>
+        {isSalones && salonesSubTab === 'grades' && (
+          <section className="rounded-3xl border border-purple-100 bg-white p-4 sm:p-6 shadow-xs w-full min-w-0 max-w-full space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-purple-50">
+              <div className="min-w-0 flex-1">
+                <h3 className="font-black text-slate-900 text-base sm:text-lg flex items-center gap-2">
+                  <GraduationCap className="w-5 h-5 text-purple-600 shrink-0" />
+                  <span>Niveles y Grados Académicos</span>
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={handleOpenCreateGradoModal}
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2.5 sm:py-2 rounded-xl text-xs font-bold transition-all cursor-pointer shrink-0 bg-purple-600 hover:bg-purple-700 text-white shadow-xs hover:shadow-md"
+                aria-label="Crear nuevo grado"
+              >
+                <Plus className="h-4 w-4" />
+                <span>Nuevo Grado</span>
+              </button>
+            </div>
+
+            {/* Grid de Tarjetas de Grados Académicos */}
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {grados.map(item => {
+                const coursesInGrade = grades.filter(
+                  c => c.gradoId === item.id || c.grado_id === item.id
+                );
+                const studentsInGrade = students.filter(
+                  s =>
+                    s.gradeId === item.id ||
+                    s.grade_id === item.id ||
+                    coursesInGrade.some(c => c.id === s.courseId || c.id === s.course_id)
+                );
+                const totalAlumnos =
+                  coursesInGrade.reduce((acc, c) => acc + (c.totalStudents || 0), 0) ||
+                  studentsInGrade.length;
+
+                return (
+                  <div
+                    key={item.id}
+                    className="bg-white rounded-3xl border border-purple-100/90 p-5 shadow-xs hover:border-purple-300 hover:shadow-md transition-all flex flex-col justify-between space-y-4"
+                  >
+                    <div className="space-y-3">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+
+                          <h4 className="text-lg font-black text-slate-900 truncate">
+                            {item.name}
+                          </h4>
+                        </div>
+
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEditGradoModal(item)}
+                            className="p-1.5 rounded-xl text-purple-700 hover:bg-purple-100 transition-colors cursor-pointer"
+                            title="Editar grado"
+                          >
+                            <Edit3 className="h-4 w-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveGrado(item)}
+                            className="p-1.5 rounded-xl text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+                            title="Eliminar grado"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Detalles: Cursos y Total Alumnos */}
+                      <div className="space-y-2 pt-2 border-t border-purple-50 text-xs">
+                        <div className="flex items-center gap-2 text-slate-600 bg-slate-50 p-2.5 rounded-2xl">
+                          <Building2 className="w-4 h-4 text-purple-600 shrink-0" />
+                          <div className="min-w-0">
+                            <span className="text-[10px] uppercase font-bold text-slate-400 block">Cursos Vinculados</span>
+                            <span className="font-bold text-slate-800 truncate block">
+                              {coursesInGrade.length > 0
+                                ? `Cursos vinculados: ${coursesInGrade.length}`
+                                : 'Sin cursos registrados'}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 text-slate-600 bg-slate-50 p-2.5 rounded-2xl">
+                          <Users className="w-4 h-4 text-purple-600 shrink-0" />
+                          <div className="min-w-0">
+                            <span className="text-[10px] uppercase font-bold text-slate-400 block">Total Estudiantes</span>
+                            <span className="font-bold text-slate-800 truncate block">
+                              Total matriculados: {totalAlumnos} alumnos
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="pt-2 border-t border-purple-50 flex items-center justify-between text-xs">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedGradeFilter(item.id);
+                          setSalonesSubTab('courses');
+                        }}
+                        className="text-purple-700 hover:text-purple-900 font-bold flex items-center gap-1 cursor-pointer"
+                      >
+                        <span>Ver Cursos del Grado →</span>
+                      </button>
+
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {grados.length === 0 && (
+              <div className="py-12 text-center space-y-2">
+                <div className="w-12 h-12 rounded-2xl bg-purple-50 text-purple-600 flex items-center justify-center mx-auto">
+                  <GraduationCap className="w-6 h-6" />
                 </div>
+                <p className="font-bold text-slate-800 text-sm">No hay grados registrados</p>
+                <p className="text-xs text-slate-500 max-w-sm mx-auto">
+                  Haz clic en "+ Nuevo Grado" para registrar el primer nivel de escolaridad.
+                </p>
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* ============================================================ */}
+        {/* CURSOS (JERARQUÍA VISUAL CON SELECTOR SEGMENTADO Y TARJETAS) */}
+        {/* ============================================================ */}
+        {isSalones && salonesSubTab === 'courses' && (
+          <section className="rounded-3xl border border-purple-100 bg-white p-4 sm:p-6 shadow-xs w-full min-w-0 max-w-full space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-purple-50">
+              <div className="min-w-0 flex-1">
+                <h3 className="font-black text-slate-900 text-base sm:text-lg flex items-center gap-2">
+                  <Building2 className="w-5 h-5 text-purple-600 shrink-0" />
+                  <span>Directorio de Cursos y Salones</span>
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={handleOpenCreateCourseModal}
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2.5 sm:py-2 rounded-xl text-xs font-bold transition-all cursor-pointer shrink-0 bg-purple-600 hover:bg-purple-700 text-white shadow-xs hover:shadow-md"
+                aria-label="Crear nuevo curso"
+              >
+                <Plus className="h-4 w-4" />
+                <span>Nuevo Curso</span>
+              </button>
+            </div>
+
+            {/* Selector Segmentado de Grados / Niveles (Estilo Píldoras, desplazable en móvil) */}
+            <div className="flex items-center gap-1.5 p-1 bg-purple-50/70 rounded-2xl border border-purple-100 w-full sm:w-fit overflow-x-auto no-scrollbar">
+              <button
+                type="button"
+                onClick={() => setSelectedGradeFilter('all')}
+                className={`shrink-0 whitespace-nowrap px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${selectedGradeFilter === 'all'
+                  ? 'bg-purple-600 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-purple-700'
+                  }`}
+              >
+                Todos ({grades.length})
+              </button>
+              {grados.map(g => {
+                const countInGrade = grades.filter(c => c.gradoId === g.id || c.grado_id === g.id).length;
+                return (
+                  <button
+                    key={g.id}
+                    type="button"
+                    onClick={() => setSelectedGradeFilter(g.id)}
+                    className={`shrink-0 whitespace-nowrap px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${selectedGradeFilter === g.id
+                      ? 'bg-purple-600 text-white shadow-xs'
+                      : 'text-slate-600 hover:text-purple-700'
+                      }`}
+                  >
+                    {g.name} ({countInGrade})
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Tarjetas Modernas de Cursos */}
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {filteredCourses.map(item => {
+                const salonObj = salones.find(s => s.id === item.salonId);
+                const directorObj = teachers.find(t => t.id === item.directorId);
+
+                return (
+                  <div
+                    key={item.id}
+                    className="bg-white rounded-3xl border border-purple-100/90 p-5 shadow-xs hover:border-purple-300 hover:shadow-md transition-all flex flex-col justify-between space-y-4"
+                  >
+                    <div className="space-y-3">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+
+                          <h4 className="text-lg font-black text-slate-900 truncate flex items-center gap-2">
+                            <span>{item.name}</span>
+
+                          </h4>
+                        </div>
+
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEditCourseModal(item)}
+                            className="p-1.5 rounded-xl text-purple-700 hover:bg-purple-100 transition-colors cursor-pointer"
+                            title="Editar curso"
+                          >
+                            <Edit3 className="h-4 w-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveCourse(item)}
+                            className="p-1.5 rounded-xl text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+                            title="Eliminar curso"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Detalles: Aula, Capacidad y Director */}
+                      <div className="space-y-2 pt-2 border-t border-purple-50 text-xs">
+                        <div className="flex items-center gap-2 text-slate-600 bg-slate-50 p-2.5 rounded-2xl">
+                          <Building2 className="w-4 h-4 text-purple-600 shrink-0" />
+                          <div className="min-w-0">
+                            <span className="text-[10px] uppercase font-bold text-slate-400 block">Salón</span>
+                            <span className="font-bold text-slate-800 truncate block">
+                              {item.salon || 'Sin aula asignada'} {salonObj?.building ? `(${salonObj.building})` : ''}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 text-slate-600 bg-slate-50 p-2.5 rounded-2xl">
+                          <Users className="w-4 h-4 text-purple-600 shrink-0" />
+                          <div className="min-w-0">
+                            <span className="text-[10px] uppercase font-bold text-slate-400 block">Estudiantes Matriculados</span>
+                            <span className="font-bold text-slate-800 truncate block">
+                              {item.totalStudents || 0} alumnos
+                            </span>
+                          </div>
+                        </div>
+
+                        {directorObj && (
+                          <div className="flex items-center gap-2 text-slate-600 bg-slate-50 p-2.5 rounded-2xl">
+                            <GraduationCap className="w-4 h-4 text-purple-600 shrink-0" />
+                            <div className="min-w-0">
+                              <span className="text-[10px] uppercase font-bold text-slate-400 block">Director de Grupo</span>
+                              <span className="font-bold text-slate-800 truncate block">
+                                {directorObj.name}
+                              </span>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+
+                  </div>
+                );
+              })}
+            </div>
+
+            {filteredCourses.length === 0 && (
+              <div className="py-12 text-center space-y-2">
+                <div className="w-12 h-12 rounded-2xl bg-purple-50 text-purple-600 flex items-center justify-center mx-auto">
+                  <Building2 className="w-6 h-6" />
+                </div>
+                <p className="font-bold text-slate-800 text-sm">No hay cursos registrados en este grado escolar</p>
+                <p className="text-xs text-slate-500 max-w-sm mx-auto">
+                  Activa el modo de edición para crear un nuevo curso o selecciona otro nivel en las píldoras superiores.
+                </p>
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* ============================================================ */}
+        {/* MATERIAS Y ASIGNACIONES (PLAN DE ESTUDIOS)                    */}
+        {/* ============================================================ */}
+        {isSubjects && (
+          <div className="space-y-6 w-full min-w-0 max-w-full">
+            <AdminBanner
+              icon={BookOpen}
+              category="Estructura Curricular"
+              title="Plan de Estudios"
+              subtitle="Asignaturas oficiales, intensidad horaria y metodología evaluativa."
+            >
+              <button
+                type="button"
+                onClick={() => onOpenGradingModal?.()}
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-purple-100 hover:text-white border border-white/15 font-bold text-xs backdrop-blur-xs transition-colors cursor-pointer"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                <span>Escala de Calificación</span>
+              </button>
+            </AdminBanner>
+
+            <section className="rounded-3xl border border-purple-100 bg-white p-4 sm:p-6 shadow-xs w-full min-w-0 max-w-full space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-purple-50">
+                <h3 className="font-black text-slate-900 text-base sm:text-lg flex items-center gap-2">
+                  <BookOpen className="w-5 h-5 text-purple-600 shrink-0" />
+                  <span>Asignaturas Registradas ({subjects.length})</span>
+                </h3>
                 <button
                   type="button"
                   onClick={toggleEditing}
-                  className={`rounded-xl p-2 shrink-0 ${
-                    isEditing ? 'bg-purple-100 text-purple-700' : 'text-slate-500 hover:bg-slate-100'
-                  }`}
-                  aria-label="Editar materias"
+                  className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2.5 sm:py-2 rounded-xl bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs shadow-xs transition-all cursor-pointer shrink-0"
+                  aria-label="Nueva materia"
                 >
-                  <Edit3 className="h-4 w-4" />
+                  {isEditing ? <X className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
+                  <span>{isEditing ? 'Cerrar' : 'Nueva Materia'}</span>
                 </button>
               </div>
 
@@ -854,15 +1638,14 @@ export default function AdminManagement({ activeSection, onTabChange }) {
                   className="space-y-3 p-4 rounded-2xl bg-purple-50/50 border border-purple-100 mb-4"
                 >
                   <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">Nombre de la materia</label>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">Nombre de la materia *</label>
                     <input
                       required
                       placeholder="Ej: Matemáticas, Ciencias Naturales, Idioma Extranjero..."
                       value={subject.name}
                       onChange={event => setSubject({ ...subject, name: event.target.value })}
-                      className={`w-full rounded-xl border px-3.5 py-2.5 text-sm bg-white focus:outline-hidden focus:ring-2 focus:ring-purple-500 ${
-                        isSubjectDuplicate ? 'border-rose-300 ring-2 ring-rose-100' : 'border-slate-200'
-                      }`}
+                      className={`w-full rounded-xl border px-3.5 py-2.5 text-sm bg-white focus:outline-hidden focus:ring-2 focus:ring-purple-500 ${isSubjectDuplicate ? 'border-rose-300 ring-2 ring-rose-100' : 'border-slate-200'
+                        }`}
                     />
                     {isSubjectDuplicate && (
                       <p className="mt-1.5 text-xs text-rose-600 font-semibold flex items-center gap-1">
@@ -897,26 +1680,28 @@ export default function AdminManagement({ activeSection, onTabChange }) {
                 </form>
               )}
 
-              {/* Lista de materias registradas */}
-              <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-2 w-full min-w-0">
+              {/* Lista de materias registradas con icono estándar (sin colisión de texto) */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 w-full min-w-0">
                 {subjects.map(item => (
                   <div
                     key={item.id}
-                    className="flex items-center justify-between rounded-xl bg-slate-50 px-3.5 py-2.5 border border-slate-100"
+                    className="flex items-center justify-between rounded-2xl bg-slate-50 px-3.5 py-2.5 border border-slate-200/70 hover:bg-purple-50/30 transition-colors"
                   >
-                    <div className="flex items-center gap-2">
-                      <BookOpen className="w-4 h-4 text-purple-600 shrink-0" />
-                      <span className="text-sm font-bold text-slate-800">{item.name}</span>
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-9 h-9 rounded-2xl bg-purple-100 flex items-center justify-center text-purple-700 shrink-0">
+                        <BookOpen className="w-4 h-4" />
+                      </div>
+                      <span className="text-sm font-bold text-slate-800 truncate">{item.name}</span>
                     </div>
                     {isEditing && (
-                      <span className="flex gap-1">
+                      <span className="flex gap-1 shrink-0">
                         <button
                           type="button"
                           onClick={() => {
                             setSubject({ name: item.name, icon: item.icon, color: item.color });
                             setEditing({ type: 'subject', id: item.id });
                           }}
-                          className="rounded-lg p-1.5 text-purple-700 hover:bg-purple-100"
+                          className="rounded-lg p-1.5 text-purple-700 hover:bg-purple-100 cursor-pointer"
                           aria-label="Editar materia"
                         >
                           <Edit3 className="h-4 w-4" />
@@ -924,7 +1709,7 @@ export default function AdminManagement({ activeSection, onTabChange }) {
                         <button
                           type="button"
                           onClick={() => run(() => removeSubject(item.id))}
-                          className="rounded-lg p-1.5 text-rose-600 hover:bg-rose-50"
+                          className="rounded-lg p-1.5 text-rose-600 hover:bg-rose-50 cursor-pointer"
                           aria-label="Eliminar materia"
                         >
                           <Trash2 className="h-4 w-4" />
@@ -935,266 +1720,368 @@ export default function AdminManagement({ activeSection, onTabChange }) {
                 ))}
               </div>
 
-              {/* Tarjeta de navegación hacia Horarios */}
-              <div className="mt-5 p-4 rounded-2xl bg-gradient-to-r from-purple-50 to-indigo-50 border border-purple-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div>
-                  <h4 className="text-xs font-black uppercase tracking-wider text-purple-900">
-                    Programación de Horarios Semanales
-                  </h4>
-                  <p className="text-xs text-purple-700 mt-0.5">
-                    El formulario rígido de selects ha sido sustituido por la grilla interactiva semanal con
-                    prevención de colisiones en tiempo real.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => onTabChange?.('schedule')}
-                  className="self-start sm:self-auto px-4 py-2 rounded-xl text-xs font-bold text-white bg-purple-600 hover:bg-purple-700 transition-colors shadow-xs cursor-pointer shrink-0"
-                >
-                  Abrir Horarios Semanales →
-                </button>
-              </div>
+
             </section>
           </div>
         )}
 
         {/* ============================================================ */}
-        {/* HORARIOS (VISTA INTERACTIVA SEMANAL) */}
+        {/* CARGA ACADÉMICA / GESTIÓN ACADÉMICA                          */}
         {/* ============================================================ */}
-        {activeSection === 'schedule' && (
-          <section className="w-full min-w-0 max-w-full overflow-hidden">
-            <WeeklyScheduleEditor onNavigateToTeachers={() => onTabChange?.('teachers')} />
+        {isAcademicLoad && (
+          <section className="w-full min-w-0 max-w-full">
+            <AcademicLoadManagement />
           </section>
         )}
 
         {/* ============================================================ */}
-        {/* PROFESORES Y ACUDIENTES */}
+        {/* HORARIOS (VISTA INTERACTIVA SEMANAL) */}
         {/* ============================================================ */}
-        {isProfileSection && (
-          <section className="rounded-3xl border border-purple-100 bg-white p-4 sm:p-5 shadow-xs w-full min-w-0 max-w-full overflow-hidden">
-            <div className="flex items-start sm:items-center justify-between gap-3">
-              <div className="min-w-0 flex-1">
-                <h3 className="font-black text-slate-900 text-base sm:text-lg break-words">
-                  {activeSection === 'teachers' ? 'Profesores y Materias Asignadas' : 'Acudientes'}
-                </h3>
-                <p className="text-xs text-slate-500 mt-0.5 break-words">
-                  {activeSection === 'teachers'
-                    ? 'Gestiona la información del docente y selecciona mediante chips las materias que imparte.'
-                    : 'Información de contacto y vinculación con estudiantes.'}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={toggleEditing}
-                className={`rounded-xl p-2 transition-colors cursor-pointer shrink-0 ${
-                  isEditing ? 'bg-purple-100 text-purple-700' : 'text-slate-500 hover:bg-slate-100'
-                }`}
-                aria-label={`Añadir ${activeSection === 'teachers' ? 'profesor' : 'acudiente'}`}
-                title={`Añadir ${activeSection === 'teachers' ? 'profesor' : 'acudiente'}`}
-              >
-                <Plus className="h-4 w-4" />
-              </button>
-            </div>
+        {isSchedule && (
+          <section className="w-full min-w-0 max-w-full overflow-hidden">
+            <WeeklyScheduleEditor onNavigateToTeachers={() => onTabChange?.('gestion-academica')} />
+          </section>
+        )}
 
-            {isEditing && (
-              <form onSubmit={handleCreateUser} className="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 w-full min-w-0">
-                <input
-                  required
-                  placeholder="Nombre completo"
-                  value={createFormData.fullName}
-                  onChange={event => setCreateFormData(prev => ({ ...prev, fullName: event.target.value }))}
-                  className="rounded-xl border border-slate-200 px-3 py-2 text-sm w-full min-w-0 lg:col-span-2"
-                />
-                <input
-                  placeholder="Correo (opcional)"
-                  value={createFormData.email}
-                  onChange={event => setCreateFormData(prev => ({ ...prev, email: event.target.value }))}
-                  className="rounded-xl border border-slate-200 px-3 py-2 text-sm w-full min-w-0"
-                />
-                <input
-                  required
-                  placeholder="CC / Cédula (obligatorio)"
-                  value={createFormData.documentNumber}
-                  onChange={event => setCreateFormData(prev => ({ ...prev, documentNumber: event.target.value }))}
-                  className="rounded-xl border border-slate-200 px-3 py-2 text-sm w-full min-w-0"
-                />
-                <input
-                  placeholder="Teléfono"
-                  value={createFormData.phone}
-                  onChange={event => setCreateFormData(prev => ({ ...prev, phone: event.target.value }))}
-                  className="rounded-xl border border-slate-200 px-3 py-2 text-sm w-full min-w-0"
-                />
+        {/* ============================================================ */}
+        {/* COMUNIDAD FAMILIAR (ESTUDIANTES Y ACUDIENTES UNIFICADOS)    */}
+        {/* ============================================================ */}
+        {isFamily && (
+          <div className="space-y-5 w-full min-w-0 max-w-full">
+          <AdminBanner
+            icon={Users}
+            category="Estudiantes y Acudientes"
+            title="Comunidad Familiar"
+            subtitle="Directorio unificado de estudiantes matriculados y acudientes vinculados."
+          >
+            <BannerTabs
+              tabs={[
+                { id: 'students', label: `Estudiantes (${students.length})`, icon: GraduationCap },
+                { id: 'guardians', label: `Acudientes (${guardians.length})`, icon: Users }
+              ]}
+              active={familySubTab}
+              onChange={setFamilySubTab}
+            />
+          </AdminBanner>
+          <section className="rounded-3xl border border-purple-100 bg-white p-4 sm:p-6 shadow-xs w-full min-w-0 max-w-full space-y-5">
 
-                {/* ASIGNACIÓN DE MATERIAS MEDIANTE CHIPS INTERACTIVOS (ROL PROFESOR) */}
-                {activeSection === 'teachers' && (
-                  <div className="sm:col-span-2 lg:col-span-5 p-3.5 rounded-2xl bg-purple-50/70 border border-purple-100 space-y-2 w-full min-w-0">
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
-                      <label className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
-                        <BookOpen className="w-4 h-4 text-purple-600 shrink-0" />
-                        <span>Materias que imparte este profesor:</span>
-                      </label>
-                      <span className="text-[11px] font-bold text-purple-700">
-                        {(createFormData.selectedSubjectIds || []).length} seleccionada(s)
-                      </span>
-                    </div>
-
-                    <div className="flex flex-wrap gap-1.5 pt-1">
-                      {subjects.length === 0 && (
-                        <p className="text-xs text-slate-400 italic">No hay materias registradas en el sistema.</p>
-                      )}
-                      {subjects.map(s => {
-                        const isSelected = (createFormData.selectedSubjectIds || []).includes(s.id);
-                        return (
-                          <button
-                            type="button"
-                            key={s.id}
-                            onClick={() => {
-                              const current = createFormData.selectedSubjectIds || [];
-                              const next = isSelected ? current.filter(id => id !== s.id) : [...current, s.id];
-                              setCreateFormData(prev => ({ ...prev, selectedSubjectIds: next }));
-                            }}
-                            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 max-w-full ${
-                              isSelected
-                                ? 'bg-purple-600 text-white shadow-xs'
-                                : 'bg-white text-slate-700 border border-slate-200 hover:border-purple-300'
-                            }`}
-                          >
-                            {isSelected ? (
-                              <Check className="w-3.5 h-3.5 shrink-0" />
-                            ) : (
-                              <Plus className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                            )}
-                            <span className="truncate">{s.name}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
+            {/* PESTAÑA 1: ESTUDIANTES */}
+            {familySubTab === 'students' && (
+              <div className="space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="relative flex-1 max-w-md">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      placeholder="Buscar por alumno, código, grado o acudiente..."
+                      value={studentSearch}
+                      onChange={e => setStudentSearch(e.target.value)}
+                      className="w-full pl-9 pr-3.5 py-2 text-xs rounded-xl border border-slate-200 bg-slate-50/50 focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-purple-500"
+                    />
                   </div>
-                )}
-
-                <div className="sm:col-span-2 lg:col-span-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
-                  <p className="text-[11px] text-purple-700 font-semibold break-words">
-                    ℹ️ La cédula será la contraseña inicial de acceso del usuario.
-                  </p>
                   <button
-                    type="submit"
-                    className="rounded-xl bg-purple-600 hover:bg-purple-700 px-5 py-2 text-xs font-bold text-white shadow-xs cursor-pointer transition-colors w-full sm:w-auto shrink-0"
+                    type="button"
+                    onClick={() => onOpenEnrollment?.()}
+                    className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2.5 sm:py-2 rounded-xl bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs shadow-xs transition-all cursor-pointer shrink-0"
                   >
-                    Añadir Usuario
+                    <UserPlus className="w-4 h-4" />
+                    <span>Nuevo Estudiante</span>
                   </button>
                 </div>
-              </form>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-start w-full min-w-0">
+                  {filteredStudents.map(item => (
+                    <div
+                      key={item.id}
+                      className="rounded-2xl bg-slate-50/70 border border-slate-200/80 p-4 flex items-start justify-between gap-3 hover:border-purple-300 hover:bg-white transition-all shadow-2xs min-w-0 overflow-hidden"
+                    >
+                      <div className="min-w-0 flex-1 space-y-1.5">
+                        <div className="flex items-center gap-2 flex-wrap min-w-0">
+                          <h4 className="text-sm font-black text-slate-900 truncate" title={item.name}>{item.name}</h4>
+                          <span
+                            className={`text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0 ${item.status === 'inactive' || item.status === 'Inactivo'
+                              ? 'bg-rose-100 text-rose-700'
+                              : 'bg-emerald-100 text-emerald-800'
+                              }`}
+                          >
+                            {item.status === 'inactive' || item.status === 'Inactivo' ? 'Inactivo' : 'Activo'}
+                          </span>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 min-w-0">
+                          {item.studentCode && (
+                            <span className="text-purple-900 bg-purple-100/80 px-2 py-0.5 rounded-md text-[11px] font-bold shrink-0">
+                              {item.studentCode}
+                            </span>
+                          )}
+                          <span className="font-semibold text-slate-700 truncate">· {item.gradeName || 'Sin curso'}</span>
+                        </div>
+
+                        <p className="text-xs text-slate-500 flex items-center gap-1.5 pt-0.5 min-w-0">
+                          <User className="w-3.5 h-3.5 text-purple-600 shrink-0" />
+                          <span className="truncate">Acudiente: <strong className="text-slate-700 font-semibold">{item.guardianName && item.guardianName !== 'Sin acudiente' ? item.guardianName : 'Sin acudiente vinculado'}</strong></span>
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleOpenEditStudentModal(item)}
+                          className="p-1.5 rounded-xl text-purple-700 hover:bg-purple-100 transition-colors cursor-pointer"
+                          aria-label={`Editar ${item.name}`}
+                          title="Editar estudiante"
+                        >
+                          <Edit3 className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteStudent(item)}
+                          className="p-1.5 rounded-xl text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+                          aria-label={`Eliminar ${item.name}`}
+                          title="Eliminar estudiante"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {filteredStudents.length === 0 && (
+                  <div className="py-12 text-center text-xs text-slate-500">
+                    No se encontraron estudiantes que coincidan con la búsqueda.
+                  </div>
+                )}
+              </div>
             )}
 
-            {/* Listado de docentes o acudientes */}
-            <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3 w-full min-w-0">
-              {(activeSection === 'teachers'
-                ? teachers.map(item => ({ ...item, role: 'teacher' }))
-                : guardians.map(item => ({ ...item, role: 'guardian' }))
-              ).map(item => (
-                <div
-                  key={item.id}
-                  className="rounded-2xl bg-slate-50 border border-slate-100 p-3.5 flex flex-col justify-between space-y-2 hover:border-purple-200 transition-colors w-full min-w-0 overflow-hidden"
-                >
-                  <div className="flex items-start justify-between gap-2 min-w-0 w-full">
-                    <div className="min-w-0 flex-1">
-                      <h4 className="text-sm font-bold text-slate-900 truncate">{item.name || item.full_name}</h4>
-                      
-                      {/* Información organizada verticalmente: Correo, Tel, CC */}
-                      <div className="mt-2 space-y-1 text-xs">
-                        {/* Correo */}
-                        <div className="flex items-center gap-1.5 text-slate-600 min-w-0">
-                          <Mail className="w-3.5 h-3.5 text-purple-500 shrink-0" />
-                          <span className="truncate" title={item.email}>{item.email || <span className="text-slate-400 italic">Sin correo</span>}</span>
-                        </div>
-
-                        {/* Tel */}
-                        <div className="flex items-center gap-1.5 text-slate-600 min-w-0">
-                          <Phone className="w-3.5 h-3.5 text-purple-500 shrink-0" />
-                          <span className="truncate">{item.phone ? `Tel: ${item.phone}` : <span className="text-slate-400 italic">Sin teléfono</span>}</span>
-                        </div>
-
-                        {/* CC (Reemplaza DNI) */}
-                        <div className="flex items-center gap-1.5 text-slate-600 font-mono text-[11px] min-w-0">
-                          <CreditCard className="w-3.5 h-3.5 text-purple-500 shrink-0" />
-                          <span className="truncate">CC: {item.documentNumber || item.document_number || <span className="text-slate-400 font-sans italic">Sin CC</span>}</span>
-                        </div>
-                      </div>
-                    </div>
-
-                    <span className="flex gap-1 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => handleOpenEditUserModal(item, item.role)}
-                        className="rounded-lg p-1.5 text-purple-700 hover:bg-purple-100 cursor-pointer transition-colors"
-                        aria-label={`Editar ${item.role === 'guardian' ? 'acudiente' : 'docente'}`}
-                      >
-                        <Edit3 className="h-4 w-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteProfile(item, item.role)}
-                        className="rounded-lg p-1.5 text-rose-600 hover:bg-rose-100 cursor-pointer transition-colors"
-                        aria-label={`Eliminar ${item.role === 'guardian' ? 'acudiente' : 'docente'}`}
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </span>
+            {/* PESTAÑA 2: ACUDIENTES */}
+            {familySubTab === 'guardians' && (
+              <div className="space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="relative flex-1 max-w-md">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      placeholder="Buscar por acudiente, cédula o teléfono..."
+                      value={guardianSearch}
+                      onChange={e => setGuardianSearch(e.target.value)}
+                      className="w-full pl-9 pr-3.5 py-2 text-xs rounded-xl border border-slate-200 bg-slate-50/50 focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-purple-500"
+                    />
                   </div>
 
-                  {/* Chips de materias asignadas en la tarjeta del docente */}
-                  {item.role === 'teacher' && (
-                    <div className="pt-2 border-t border-slate-200/60 min-w-0 w-full">
-                      <div className="flex flex-wrap items-center gap-1">
-                        {item.subjects && item.subjects.length > 0 ? (
-                          item.subjects.map((subName, sIdx) => (
-                            <span
-                              key={sIdx}
-                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-purple-100 text-purple-800 text-[11px] font-bold max-w-full min-w-0"
-                            >
-                              <BookOpen className="w-3 h-3 shrink-0" />
-                              <span className="truncate">{subName}</span>
-                            </span>
-                          ))
-                        ) : (
-                          <span className="text-[11px] text-amber-800 bg-amber-50 px-2 py-0.5 rounded-md border border-amber-200 font-semibold">
-                            Sin materias vinculadas
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Chips de estudiantes vinculados en la tarjeta del acudiente */}
-                  {item.role === 'guardian' && (
-                    <div className="pt-2 border-t border-slate-200/60 min-w-0 w-full">
-                      <div className="flex flex-wrap items-center gap-1">
-                        {(() => {
-                          const linked = students.filter(s => s.guardianId === item.id);
-                          if (linked.length === 0) {
-                            return (
-                              <span className="text-[11px] text-slate-400 bg-slate-100 px-2 py-0.5 rounded-md font-medium">
-                                Sin estudiantes vinculados
-                              </span>
-                            );
-                          }
-                          return linked.map(s => (
-                            <span
-                              key={s.id}
-                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-purple-100 text-purple-800 text-[11px] font-bold max-w-full min-w-0"
-                            >
-                              <GraduationCap className="w-3 h-3 shrink-0" />
-                              <span className="truncate">{s.name}</span>
-                            </span>
-                          ));
-                        })()}
-                      </div>
-                    </div>
-                  )}
+                  <button
+                    type="button"
+                    onClick={toggleEditing}
+                    className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2.5 sm:py-2 rounded-xl bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs shadow-xs transition-all cursor-pointer shrink-0"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>{isEditing ? 'Cerrar Registro' : 'Registrar Acudiente'}</span>
+                  </button>
                 </div>
-              ))}
-            </div>
+
+                {/* Formulario de registro de nuevo acudiente */}
+                {isEditing && (
+                  <form onSubmit={handleCreateUser} className="p-4 rounded-2xl bg-purple-50/70 border border-purple-100 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                    <div className="sm:col-span-2">
+                      <label className="block text-xs font-bold text-slate-700 mb-1">Nombre completo *</label>
+                      <input
+                        required
+                        placeholder="Ej. Martha Gómez"
+                        value={createFormData.fullName}
+                        onChange={e => setCreateFormData(prev => ({ ...prev, fullName: e.target.value }))}
+                        className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 w-full focus:outline-hidden focus:ring-2 focus:ring-purple-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">Cédula (CC) *</label>
+                      <input
+                        required
+                        placeholder="Número de cédula (mín. 6 dígitos)"
+                        value={createFormData.documentNumber}
+                        onChange={e => setCreateFormData(prev => ({ ...prev, documentNumber: e.target.value }))}
+                        className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 w-full focus:outline-hidden focus:ring-2 focus:ring-purple-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">Teléfono</label>
+                      <input
+                        placeholder="Ej. +57 310 123 4567"
+                        value={createFormData.phone}
+                        onChange={e => setCreateFormData(prev => ({ ...prev, phone: e.target.value }))}
+                        className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 w-full focus:outline-hidden focus:ring-2 focus:ring-purple-500"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="block text-xs font-bold text-slate-700 mb-1">Correo electrónico</label>
+                      <input
+                        type="email"
+                        placeholder="martha@correo.com"
+                        value={createFormData.email}
+                        onChange={e => setCreateFormData(prev => ({ ...prev, email: e.target.value }))}
+                        className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 w-full focus:outline-hidden focus:ring-2 focus:ring-purple-500"
+                      />
+                    </div>
+                    <div className="sm:col-span-2 flex items-end justify-end">
+                      <button
+                        type="submit"
+                        className="w-full sm:w-auto px-5 py-2 rounded-xl bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs shadow-xs transition-colors cursor-pointer"
+                      >
+                        Guardar Acudiente
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                {/* Directorio de acudientes registrados */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start w-full min-w-0">
+                  {filteredGuardians.map(item => {
+                    const linked = students.filter(s => s.guardianId === item.id);
+                    const isExpanded = expandedGuardianIds.has(item.id);
+
+                    return (
+                      <div
+                        key={item.id}
+                        className="rounded-2xl bg-slate-50/70 border border-slate-200/80 p-4 sm:p-5 flex flex-col justify-between space-y-3 hover:border-purple-300 hover:bg-white transition-all shadow-2xs min-w-0 overflow-hidden"
+                      >
+                        <div className="flex items-start justify-between gap-2 min-w-0">
+                          <div className="min-w-0 flex-1 space-y-2">
+                            <h4 className="text-sm font-black text-slate-900 truncate" title={item.name || item.full_name}>
+                              {item.name || item.full_name}
+                            </h4>
+
+                            <div className="space-y-1 text-xs text-slate-600 min-w-0">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <CreditCard className="w-3.5 h-3.5 text-purple-600 shrink-0" />
+                                <span className="font-semibold text-slate-700 truncate">
+                                  CC: {item.documentNumber || item.document_number || 'Sin CC'}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-2 min-w-0">
+                                <Phone className="w-3.5 h-3.5 text-purple-600 shrink-0" />
+                                <span className="font-medium text-slate-600 truncate">
+                                  {item.phone || 'Sin teléfono'}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-2 min-w-0">
+                                <Mail className="w-3.5 h-3.5 text-purple-600 shrink-0" />
+                                <span
+                                  className="font-medium text-slate-600 truncate max-w-full"
+                                  title={item.email || 'Sin correo'}
+                                >
+                                  {item.email || 'Sin correo'}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => handleOpenEditUserModal(item, 'guardian')}
+                              className="p-1.5 rounded-xl text-purple-700 hover:bg-purple-100 transition-colors cursor-pointer"
+                              title="Editar acudiente"
+                            >
+                              <Edit3 className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteProfile(item, 'guardian')}
+                              className="p-1.5 rounded-xl text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+                              title="Eliminar acudiente"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Acordeón desplegable de estudiantes a su cargo */}
+                        <div className="pt-2.5 border-t border-slate-200/60 min-w-0">
+                          <button
+                            type="button"
+                            onClick={() => toggleGuardianExpand(item.id)}
+                            aria-expanded={isExpanded}
+                            className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-white/80 hover:bg-purple-50/70 border border-slate-200/70 hover:border-purple-200 transition-all cursor-pointer group"
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <GraduationCap className="w-4 h-4 text-purple-600 shrink-0" />
+                              <span className="text-xs font-bold text-slate-700 group-hover:text-purple-900 transition-colors">
+                                Alumnos a su cargo
+                              </span>
+                              <span
+                                className={`text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0 ${
+                                  linked.length > 0
+                                    ? 'bg-purple-100 text-purple-800'
+                                    : 'bg-amber-100 text-amber-800'
+                                }`}
+                              >
+                                {linked.length > 0 ? linked.length : 'Sin alumnos (0)'}
+                              </span>
+                            </div>
+                            <ChevronDown
+                              className={`w-4 h-4 text-slate-400 group-hover:text-purple-600 shrink-0 transition-transform duration-200 ${
+                                isExpanded ? 'rotate-180 text-purple-600' : ''
+                              }`}
+                            />
+                          </button>
+
+                          {isExpanded && (
+                            <div className="mt-2.5 pt-2.5 border-t border-slate-100 space-y-2.5 animate-in fade-in duration-150 min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                                {linked.length > 0 ? (
+                                  linked.map(s => (
+                                    <span
+                                      key={s.id}
+                                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-purple-100 text-purple-900 text-xs font-bold max-w-full min-w-0"
+                                    >
+                                      <GraduationCap className="w-3.5 h-3.5 text-purple-700 shrink-0" />
+                                      <span className="truncate">{s.name} ({s.gradeName || 'Sin curso'})</span>
+                                      <button
+                                        type="button"
+                                        onClick={e => {
+                                          e.stopPropagation();
+                                          handleUnlinkStudent(s.id);
+                                        }}
+                                        className="text-purple-400 hover:text-rose-600 font-bold ml-1 cursor-pointer transition-colors shrink-0"
+                                        title="Desvincular este estudiante"
+                                      >
+                                        ✕
+                                      </button>
+                                    </span>
+                                  ))
+                                ) : (
+                                  <span className="text-xs text-amber-700 bg-amber-50 px-2.5 py-1 rounded-xl border border-amber-200 font-medium">
+                                    Sin estudiantes vinculados actualmente
+                                  </span>
+                                )}
+                              </div>
+
+                              <button
+                                type="button"
+                                onClick={() => handleOpenLinkStudentModal(item)}
+                                className="w-full inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-purple-50 hover:bg-purple-100 text-purple-700 hover:text-purple-800 border border-purple-200/80 font-bold text-xs shadow-2xs transition-all cursor-pointer hover:border-purple-300"
+                                title="Buscar y vincular estudiante por nombre o DNI"
+                              >
+                                <UserPlus className="w-3.5 h-3.5 shrink-0" />
+                                <span>+ Seleccionar estudiante...</span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {filteredGuardians.length === 0 && (
+                  <div className="py-12 text-center text-xs text-slate-500">
+                    No se encontraron acudientes que coincidan con la búsqueda.
+                  </div>
+                )}
+              </div>
+            )}
           </section>
+          </div>
         )}
 
         {/* ============================================================ */}
@@ -1213,16 +2100,16 @@ export default function AdminManagement({ activeSection, onTabChange }) {
               onClick={e => e.stopPropagation()}
             >
               {/* Encabezado del modal */}
-              <div className="px-6 py-5 border-b border-purple-100/80 bg-gradient-to-r from-purple-50/70 to-white flex items-center justify-between shrink-0">
+              <div className="px-6 py-5 border-b border-gray-100 bg-white flex items-center justify-between shrink-0">
                 <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-2xl bg-purple-600 text-white flex items-center justify-center shadow-xs shadow-purple-600/30">
+                  <div className="w-10 h-10 rounded-2xl bg-slate-100 border border-slate-200/80 text-slate-700 flex items-center justify-center">
                     <Edit3 className="w-5 h-5" />
                   </div>
                   <div>
                     <h3 id="edit-user-modal-title" className="text-base sm:text-lg font-black text-slate-900 tracking-tight">
                       {editingUser.role === 'guardian' ? 'Editar Acudiente' : 'Editar Profesor'}
                     </h3>
-                    <p className="text-xs text-slate-500">
+                    <p className="text-xs text-slate-500 font-medium">
                       {editingUser.role === 'guardian'
                         ? 'Actualiza los datos personales y de contacto del acudiente.'
                         : 'Actualiza la información y materias impartidas del docente.'}
@@ -1233,7 +2120,7 @@ export default function AdminManagement({ activeSection, onTabChange }) {
                   type="button"
                   onClick={handleCloseEditModal}
                   disabled={isSubmittingEdit}
-                  className="w-8 h-8 rounded-full hover:bg-slate-100 flex items-center justify-center text-slate-400 hover:text-slate-600 transition-colors cursor-pointer"
+                  className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-500 hover:text-slate-700 transition-colors cursor-pointer"
                   aria-label="Cerrar modal"
                 >
                   <X className="w-4 h-4" />
@@ -1328,11 +2215,10 @@ export default function AdminManagement({ activeSection, onTabChange }) {
                                 const next = isSelected ? current.filter(id => id !== s.id) : [...current, s.id];
                                 setEditFormData(prev => ({ ...prev, selectedSubjectIds: next }));
                               }}
-                              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
-                                isSelected
-                                  ? 'bg-purple-600 text-white shadow-xs'
-                                  : 'bg-white text-slate-700 border border-slate-200 hover:border-purple-300'
-                              }`}
+                              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${isSelected
+                                ? 'bg-purple-600 text-white shadow-xs'
+                                : 'bg-white text-slate-700 border border-slate-200 hover:border-purple-300'
+                                }`}
                             >
                               {isSelected ? (
                                 <Check className="w-3.5 h-3.5" />
@@ -1371,62 +2257,6 @@ export default function AdminManagement({ activeSection, onTabChange }) {
           </div>
         )}
 
-        {/* ============================================================ */}
-        {/* ESTUDIANTES */}
-        {/* ============================================================ */}
-        {activeSection === 'students' && (
-          <section className="rounded-3xl border border-purple-100 bg-white p-4 sm:p-5 shadow-xs w-full min-w-0 max-w-full overflow-hidden">
-            <div className="flex items-center justify-between mb-4 gap-3">
-              <div className="min-w-0 flex-1">
-                <h3 className="font-black text-slate-900 text-base sm:text-lg break-words">Estudiantes y acudientes</h3>
-                <p className="text-xs text-slate-500 break-words">Listado de alumnos matriculados y vinculación con acudientes.</p>
-              </div>
-            </div>
-
-            {/* Listado de estudiantes */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 w-full min-w-0">
-              {students.map(item => (
-                <div
-                  key={item.id}
-                  className="rounded-2xl bg-slate-50 border border-slate-100 p-3.5 flex items-center justify-between gap-2 hover:border-purple-200 transition-colors w-full min-w-0"
-                >
-                  <div className="min-w-0 flex-1">
-                    <h4 className="text-sm font-bold text-slate-900 truncate">{item.name}</h4>
-                    <div className="flex flex-wrap items-center gap-2 mt-0.5 text-xs text-slate-500 min-w-0">
-                      {item.studentCode && (
-                        <span className="font-mono text-slate-700 bg-slate-200/70 px-1.5 py-0.5 rounded text-[11px] font-semibold shrink-0">
-                          {item.studentCode}
-                        </span>
-                      )}
-                      {item.gradeName && <span className="truncate">· {item.gradeName}</span>}
-                      {item.guardianName && item.guardianName !== 'Sin acudiente' && (
-                        <span className="text-slate-400 truncate max-w-[150px]">· Acudiente: {item.guardianName}</span>
-                      )}
-                    </div>
-                  </div>
-                  <span className="flex gap-1 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => handleOpenEditStudentModal(item)}
-                      className="rounded-lg p-1.5 text-purple-700 hover:bg-purple-100 cursor-pointer transition-colors"
-                      aria-label={`Editar ${item.name}`}
-                    >
-                      <Edit3 className="h-4 w-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteStudent(item)}
-                      className="rounded-lg p-1.5 text-rose-600 hover:bg-rose-100 cursor-pointer transition-colors"
-                      aria-label={`Eliminar ${item.name}`}
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
-                  </span>
-                </div>
-              ))}
-            </div>
-          </section>
-        )}
 
         {/* ============================================================ */}
         {/* MODAL DE EDICIÓN DE ESTUDIANTE */}
@@ -1444,17 +2274,17 @@ export default function AdminManagement({ activeSection, onTabChange }) {
               onClick={e => e.stopPropagation()}
             >
               {/* Encabezado del modal */}
-              <div className="px-6 py-5 border-b border-purple-100/80 bg-linear-to-r from-purple-50/70 to-white flex items-center justify-between shrink-0">
+              <div className="px-6 py-5 border-b border-gray-100 bg-white flex items-center justify-between shrink-0">
                 <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-2xl bg-purple-600 text-white flex items-center justify-center shadow-xs shadow-purple-600/30">
+                  <div className="w-10 h-10 rounded-2xl bg-slate-100 border border-slate-200/80 text-slate-700 flex items-center justify-center">
                     <GraduationCap className="w-5 h-5" />
                   </div>
                   <div>
                     <h3 id="edit-student-modal-title" className="text-base sm:text-lg font-black text-slate-900 tracking-tight">
                       Editar Estudiante
                     </h3>
-                    <p className="text-xs text-slate-500">
-                      Actualiza los datos del alumno, curso asignado y acudiente vinculado.
+                    <p className="text-xs text-slate-500 font-medium">
+                      Actualiza los datos del alumno y curso asignado.
                     </p>
                   </div>
                 </div>
@@ -1462,7 +2292,7 @@ export default function AdminManagement({ activeSection, onTabChange }) {
                   type="button"
                   onClick={handleCloseEditStudentModal}
                   disabled={isSubmittingStudentEdit}
-                  className="w-8 h-8 rounded-full hover:bg-slate-100 flex items-center justify-center text-slate-400 hover:text-slate-600 transition-colors cursor-pointer"
+                  className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-500 hover:text-slate-700 transition-colors cursor-pointer"
                   aria-label="Cerrar modal"
                 >
                   <X className="w-4 h-4" />
@@ -1510,12 +2340,13 @@ export default function AdminManagement({ activeSection, onTabChange }) {
                     </p>
                   </div>
 
-                  {/* Documento de Identidad / CC */}
+                  {/* Documento de Identidad / CC / DNI (OBLIGATORIO) */}
                   <div>
                     <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                      CC / Tarjeta de Identidad / Documento <span className="text-slate-400 font-normal">(opcional)</span>
+                      CC / Tarjeta de Identidad / Documento (DNI) <span className="text-rose-500">*</span>
                     </label>
                     <input
+                      required
                       type="text"
                       value={editStudentData.documentNumber}
                       onChange={e => setEditStudentData(prev => ({ ...prev, documentNumber: e.target.value }))}
@@ -1544,24 +2375,63 @@ export default function AdminManagement({ activeSection, onTabChange }) {
                     </select>
                   </div>
 
-                  {/* Acudiente vinculado */}
+                  {/* Acudiente vinculado (INEDIBLE - se gestiona desde el panel de Acudientes) */}
                   <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                      Acudiente vinculado <span className="text-rose-500">*</span>
-                    </label>
-                    <select
-                      required
-                      value={editStudentData.guardianId}
-                      onChange={e => setEditStudentData(prev => ({ ...prev, guardianId: e.target.value }))}
-                      className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm text-slate-800 bg-white focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-600 transition-all"
-                    >
-                      <option value="">Selecciona un acudiente</option>
-                      {guardians.map(item => (
-                        <option key={item.id} value={item.id}>
-                          {item.full_name} {item.phone ? `(${item.phone})` : ''}
-                        </option>
-                      ))}
-                    </select>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <label className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
+                        <Lock className="w-3.5 h-3.5 text-slate-400" />
+                        Acudiente vinculado
+                      </label>
+                      <span className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-md border border-slate-200">
+                        🔒 Ineditable
+                      </span>
+                    </div>
+
+                    <div className="w-full rounded-xl border border-slate-200 bg-slate-100/80 p-3 text-sm text-slate-700 select-none">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+                            guardianDisplayNameForStudentEdit ? 'bg-purple-100 text-purple-700' : 'bg-slate-200 text-slate-500'
+                          }`}>
+                            <User className="w-4 h-4" />
+                          </div>
+                          <div className="min-w-0">
+                            <p className={`font-bold text-sm truncate ${
+                              guardianDisplayNameForStudentEdit ? 'text-slate-900' : 'text-slate-500 italic font-normal'
+                            }`}>
+                              {guardianDisplayNameForStudentEdit || 'Sin acudiente vinculado'}
+                            </p>
+                            {(linkedGuardianForStudentEdit?.phone || linkedGuardianForStudentEdit?.document_number || linkedGuardianForStudentEdit?.documentNumber) && (
+                              <p className="text-[11px] text-slate-500 truncate flex items-center gap-2">
+                                {linkedGuardianForStudentEdit.phone && (
+                                  <span>Tel: {linkedGuardianForStudentEdit.phone}</span>
+                                )}
+                                {(linkedGuardianForStudentEdit.document_number || linkedGuardianForStudentEdit.documentNumber) && (
+                                  <span>· CC: {linkedGuardianForStudentEdit.document_number || linkedGuardianForStudentEdit.documentNumber}</span>
+                                )}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            handleCloseEditStudentModal();
+                            setFamilySubTab('guardians');
+                          }}
+                          className="shrink-0 inline-flex items-center gap-1.5 text-[11px] font-bold text-purple-700 hover:text-purple-900 bg-purple-50 hover:bg-purple-100/80 px-2.5 py-1.5 rounded-lg border border-purple-200/60 transition-colors cursor-pointer"
+                          title="Ir al panel de Acudientes para cambiar o gestionar la vinculación"
+                        >
+                          <Users className="w-3.5 h-3.5" />
+                          <span>Panel Acudientes</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <p className="text-[11px] text-slate-400 mt-1">
+                      El acudiente no se puede editar aquí. Solo se puede vincular, cambiar o desvincular desde el <strong>panel de Acudientes</strong>.
+                    </p>
                   </div>
 
                   {/* Estado del estudiante */}
@@ -1596,6 +2466,594 @@ export default function AdminManagement({ activeSection, onTabChange }) {
                     className="px-5 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white font-bold text-xs shadow-xs transition-colors cursor-pointer flex items-center gap-2"
                   >
                     {isSubmittingStudentEdit ? 'Guardando...' : 'Guardar Cambios'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
+
+        {/* ============================================================ */}
+        {/* MODAL PARA BUSCAR Y VINCULAR ESTUDIANTE A ACUDIENTE          */}
+        {/* ============================================================ */}
+        {linkingGuardian && (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200 overflow-y-auto"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="link-student-modal-title"
+            onClick={handleCloseLinkStudentModal}
+          >
+            <div
+              className="relative w-full max-w-2xl my-auto bg-white rounded-3xl shadow-2xl border border-purple-100 overflow-hidden flex flex-col max-h-[90vh] sm:max-h-[85vh] animate-in zoom-in-95 duration-150"
+              onClick={e => e.stopPropagation()}
+            >
+              {/* Encabezado del modal */}
+              <div className="px-6 py-5 border-b border-gray-100 bg-white flex items-center justify-between shrink-0">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-10 h-10 rounded-2xl bg-slate-100 border border-slate-200/80 text-slate-700 flex items-center justify-center shrink-0">
+                    <UserPlus className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <h3 id="link-student-modal-title" className="text-base sm:text-lg font-black text-slate-900 tracking-tight truncate">
+                      Vincular Alumnos
+                    </h3>
+                    <p className="text-xs text-slate-500 truncate font-medium">
+                      Acudiente: <strong className="text-slate-800 font-bold">{linkingGuardian.name || linkingGuardian.full_name}</strong>
+                      {(linkingGuardian.documentNumber || linkingGuardian.document_number) && (
+                        <span> · CC: {linkingGuardian.documentNumber || linkingGuardian.document_number}</span>
+                      )}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleCloseLinkStudentModal}
+                  disabled={isLinkingStudent}
+                  className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-500 hover:text-slate-700 transition-colors cursor-pointer shrink-0 ml-2"
+                  aria-label="Cerrar modal"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Barra de búsqueda interactiva y filtros */}
+              <div className="p-4 sm:px-6 pt-4 pb-3 border-b border-slate-100 bg-slate-50/50 space-y-3 shrink-0">
+                <div className="relative">
+                  <Search className="w-4 h-4 text-purple-600 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    autoFocus
+                    placeholder="Buscar alumno por nombre, DNI / documento, código o curso..."
+                    value={linkStudentSearch}
+                    onChange={e => setLinkStudentSearch(e.target.value)}
+                    className="w-full pl-10 pr-9 py-2.5 text-xs sm:text-sm rounded-xl border border-slate-200 bg-white placeholder-slate-400 focus:outline-hidden focus:ring-2 focus:ring-purple-500/20 focus:border-purple-600 transition-all font-medium text-slate-800 shadow-2xs"
+                  />
+                  {linkStudentSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setLinkStudentSearch('')}
+                      className="w-6 h-6 rounded-full hover:bg-slate-200 text-slate-400 hover:text-slate-600 flex items-center justify-center absolute right-3 top-1/2 -translate-y-1/2 cursor-pointer transition-colors"
+                      title="Borrar búsqueda"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2 overflow-x-auto pb-1 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setLinkStudentFilter('all')}
+                    className={`px-3 py-1.5 rounded-xl font-bold transition-all cursor-pointer shrink-0 ${linkStudentFilter === 'all'
+                      ? 'bg-purple-600 text-white shadow-2xs'
+                      : 'bg-white hover:bg-slate-100 text-slate-600 border border-slate-200/80'
+                      }`}
+                  >
+                    Todos ({modalCounts.all})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLinkStudentFilter('unassigned')}
+                    className={`px-3 py-1.5 rounded-xl font-bold transition-all cursor-pointer shrink-0 ${linkStudentFilter === 'unassigned'
+                      ? 'bg-purple-600 text-white shadow-2xs'
+                      : 'bg-white hover:bg-slate-100 text-slate-600 border border-slate-200/80'
+                      }`}
+                  >
+                    Sin acudiente ({modalCounts.unassigned})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLinkStudentFilter('linked')}
+                    className={`px-3 py-1.5 rounded-xl font-bold transition-all cursor-pointer shrink-0 ${linkStudentFilter === 'linked'
+                      ? 'bg-purple-600 text-white shadow-2xs'
+                      : 'bg-white hover:bg-slate-100 text-slate-600 border border-slate-200/80'
+                      }`}
+                  >
+                    Vinculados a este acudiente ({modalCounts.linked})
+                  </button>
+                </div>
+              </div>
+
+              {/* Lista desplazable de estudiantes */}
+              <div className="p-4 sm:p-6 space-y-2.5 overflow-y-auto flex-1">
+                {modalFilteredStudents.length > 0 ? (
+                  modalFilteredStudents.map(studentItem => {
+                    const isLinkedHere = studentItem.guardianId === linkingGuardian.id;
+                    const hasOtherGuardian =
+                      studentItem.guardianId &&
+                      studentItem.guardianId !== linkingGuardian.id &&
+                      studentItem.guardianName &&
+                      studentItem.guardianName !== 'Sin acudiente';
+
+                    return (
+                      <div
+                        key={studentItem.id}
+                        className={`p-3 sm:p-3.5 rounded-2xl border transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${isLinkedHere
+                          ? 'bg-emerald-50/40 border-emerald-200/90 shadow-2xs'
+                          : 'bg-slate-50/70 border-slate-200/80 hover:bg-white hover:border-purple-300 shadow-2xs'
+                          }`}
+                      >
+                        <div className="flex items-start gap-3 min-w-0 flex-1">
+                          <div
+                            className={`w-9 h-9 rounded-xl flex items-center justify-center font-bold text-xs shrink-0 ${isLinkedHere
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : 'bg-purple-100 text-purple-700'
+                              }`}
+                          >
+                            <GraduationCap className="w-5 h-5" />
+                          </div>
+
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-2 flex-wrap min-w-0">
+                              <h5 className="text-sm font-black text-slate-900 truncate" title={studentItem.name}>
+                                {studentItem.name}
+                              </h5>
+                              <span
+                                className={`text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0 ${studentItem.status === 'inactive' || studentItem.status === 'Inactivo'
+                                  ? 'bg-rose-100 text-rose-700'
+                                  : 'bg-emerald-100 text-emerald-800'
+                                  }`}
+                              >
+                                {studentItem.status === 'inactive' || studentItem.status === 'Inactivo' ? 'Inactivo' : 'Activo'}
+                              </span>
+                            </div>
+
+                            <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-600 min-w-0">
+                              <span className="inline-flex items-center gap-1 font-mono text-[11px] font-bold bg-white px-2 py-0.5 rounded-md border border-slate-200 text-slate-700 shrink-0">
+                                <CreditCard className="w-3 h-3 text-purple-600 shrink-0" />
+                                <span>DNI: {studentItem.documentNumber || studentItem.document_number || 'Sin DNI'}</span>
+                              </span>
+                              {studentItem.studentCode && (
+                                <span className="font-mono text-purple-900 bg-purple-100/80 px-2 py-0.5 rounded-md text-[11px] font-bold shrink-0">
+                                  Cód: {studentItem.studentCode}
+                                </span>
+                              )}
+                              <span className="font-semibold text-slate-600 truncate">
+                                · {studentItem.gradeName || 'Sin curso asignado'}
+                              </span>
+                            </div>
+
+                            <div className="mt-1 text-xs min-w-0">
+                              {isLinkedHere ? (
+                                <p className="text-emerald-700 font-bold flex items-center gap-1">
+                                  <Check className="w-3.5 h-3.5 shrink-0" />
+                                  <span>Vinculado actualmente a este acudiente</span>
+                                </p>
+                              ) : hasOtherGuardian ? (
+                                <p className="text-amber-800 font-medium flex items-center gap-1 truncate" title={studentItem.guardianName}>
+                                  <User className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                                  <span>Acudiente actual: <strong>{studentItem.guardianName}</strong></span>
+                                </p>
+                              ) : (
+                                <p className="text-slate-400 font-medium flex items-center gap-1">
+                                  <User className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                  <span>Sin acudiente asignado</span>
+                                </p>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center justify-end shrink-0 pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-200/60">
+                          {isLinkedHere ? (
+                            <div className="flex items-center gap-1.5">
+                              <span className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-100 text-emerald-800 text-xs font-bold">
+                                <Check className="w-3.5 h-3.5" />
+                                <span>Vinculado</span>
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleUnlinkStudent(studentItem.id)}
+                                className="p-1.5 rounded-xl text-rose-500 hover:text-rose-700 hover:bg-rose-50 transition-colors cursor-pointer"
+                                title="Desvincular este estudiante"
+                                aria-label="Desvincular"
+                              >
+                                <Unlink className="w-4 h-4" />
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={isLinkingStudent}
+                              onClick={() => handleConfirmLinkStudent(studentItem)}
+                              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl font-bold text-xs shadow-xs transition-all cursor-pointer disabled:opacity-50 ${hasOtherGuardian
+                                ? 'bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200'
+                                : 'bg-purple-600 hover:bg-purple-700 text-white'
+                                }`}
+                              title={hasOtherGuardian ? `Reasignar (actualmente con ${studentItem.guardianName})` : 'Vincular a este acudiente'}
+                            >
+                              <Link2 className="w-3.5 h-3.5 shrink-0" />
+                              <span>{hasOtherGuardian ? 'Reasignar' : 'Vincular'}</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })
+                ) : (
+                  <div className="py-12 text-center text-xs text-slate-500 space-y-2">
+                    <User className="w-8 h-8 mx-auto text-slate-300" />
+                    <p className="font-bold text-slate-700">No se encontraron estudiantes</p>
+                    <p className="text-slate-400">
+                      {linkStudentSearch
+                        ? `No hay alumnos que coincidan con "${linkStudentSearch}". Prueba con otro nombre o DNI.`
+                        : 'No hay alumnos disponibles con el filtro seleccionado.'}
+                    </p>
+                  </div>
+                )}
+              </div>
+
+              {/* Pie del modal */}
+              <div className="px-6 py-4 border-t border-slate-100 bg-slate-50/60 flex items-center justify-between gap-3 shrink-0">
+                <span className="text-xs font-bold text-slate-500">
+                  Mostrando {modalFilteredStudents.length} de {students.length} alumnos
+                </span>
+                <button
+                  type="button"
+                  onClick={handleCloseLinkStudentModal}
+                  className="px-5 py-2 rounded-xl bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs shadow-xs transition-colors cursor-pointer"
+                >
+                  Listo
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ============================================================ */}
+        {/* MODAL PARA CREAR / EDITAR SALÓN FÍSICO                       */}
+        {/* ============================================================ */}
+        {isSalonModalOpen && (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-slate-900/60 backdrop-blur-xs overflow-y-auto"
+            onClick={handleCloseSalonModal}
+          >
+            <div
+              className="relative w-full max-w-lg my-auto bg-white rounded-3xl shadow-2xl border border-purple-100 overflow-hidden flex flex-col max-h-[92vh] animate-in zoom-in-95 duration-150"
+              onClick={e => e.stopPropagation()}
+            >
+              {/* Encabezado del modal */}
+              <div className="px-6 py-5 border-b border-gray-100 bg-white flex items-center justify-between shrink-0">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-2xl bg-slate-100 border border-slate-200/80 text-slate-700 flex items-center justify-center">
+                    <Building2 className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-base sm:text-lg font-black text-slate-900 tracking-tight">
+                      {editingSalon ? 'Editar Salón Físico' : 'Nuevo Salón Físico'}
+                    </h3>
+                    <p className="text-xs text-slate-500 font-medium">
+                      {editingSalon
+                        ? 'Modifica los datos del aula y su ubicación física.'
+                        : 'Registra un aula, laboratorio o espacio para asignación.'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleCloseSalonModal}
+                  disabled={isSubmittingSalon}
+                  className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-500 hover:text-slate-700 transition-colors cursor-pointer"
+                  aria-label="Cerrar modal"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Formulario */}
+              <form onSubmit={handleSaveSalon} className="flex flex-col flex-1 overflow-hidden">
+                <div className="p-6 space-y-4 overflow-y-auto">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                      Nombre del Salón / Aula <span className="text-rose-500">*</span>
+                    </label>
+                    <input
+                      required
+                      type="text"
+                      value={salonFormData.name}
+                      onChange={e => setSalonFormData(prev => ({ ...prev, name: e.target.value }))}
+                      placeholder="Ej. Aula 102, Lab de Ciencias, Auditorio..."
+                      className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-600 transition-all"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                      Bloque / Piso / Ubicación Física <span className="text-rose-500">*</span>
+                    </label>
+                    <input
+                      required
+                      type="text"
+                      value={salonFormData.building}
+                      onChange={e => setSalonFormData(prev => ({ ...prev, building: e.target.value }))}
+                      placeholder="Ej. Bloque A - Piso 1, Bloque B - Piso 2..."
+                      className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-600 transition-all"
+                    />
+                    <p className="text-[11px] text-slate-400 mt-1">
+                      Esta ubicación permite categorizar los salones y filtrarlos mediante píldoras interactivas.
+                    </p>
+                  </div>
+                </div>
+
+                {/* Footer */}
+                <div className="px-6 py-4 border-t border-slate-100 bg-slate-50/60 flex items-center justify-end gap-3 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleCloseSalonModal}
+                    disabled={isSubmittingSalon}
+                    className="px-4 py-2.5 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100 font-semibold text-xs transition-colors cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSubmittingSalon}
+                    className="px-5 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white font-bold text-xs shadow-xs transition-colors cursor-pointer flex items-center gap-2"
+                  >
+                    <Save className="w-4 h-4" />
+                    <span>{isSubmittingSalon ? 'Guardando...' : editingSalon ? 'Actualizar Salón' : 'Guardar Salón'}</span>
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
+
+        {/* ============================================================ */}
+        {/* MODAL PARA CREAR / EDITAR GRADO ACADÉMICO                    */}
+        {/* ============================================================ */}
+        {isGradoModalOpen && (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-slate-900/60 backdrop-blur-xs overflow-y-auto"
+            onClick={handleCloseGradoModal}
+          >
+            <div
+              className="relative w-full max-w-lg my-auto bg-white rounded-3xl shadow-2xl border border-purple-100 overflow-hidden flex flex-col max-h-[92vh] animate-in zoom-in-95 duration-150"
+              onClick={e => e.stopPropagation()}
+            >
+              {/* Encabezado del modal */}
+              <div className="px-6 py-5 border-b border-gray-100 bg-white flex items-center justify-between shrink-0">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-2xl bg-slate-100 border border-slate-200/80 text-slate-700 flex items-center justify-center">
+                    <GraduationCap className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-base sm:text-lg font-black text-slate-900 tracking-tight">
+                      {editingGrado ? 'Editar Grado Académico' : 'Nuevo Grado Académico'}
+                    </h3>
+                    <p className="text-xs text-slate-500 font-medium">
+                      {editingGrado
+                        ? 'Modifica el nombre o nivel de orden del grado escolar.'
+                        : 'Añade un nuevo nivel de escolaridad al plantel.'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleCloseGradoModal}
+                  disabled={isSubmittingGrado}
+                  className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-500 hover:text-slate-700 transition-colors cursor-pointer"
+                  aria-label="Cerrar modal"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Formulario */}
+              <form onSubmit={handleSaveGrado} className="flex flex-col flex-1 overflow-hidden">
+                <div className="p-6 space-y-4 overflow-y-auto">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                      Nombre del Grado <span className="text-rose-500">*</span>
+                    </label>
+                    <input
+                      required
+                      type="text"
+                      value={gradoFormData.name}
+                      onChange={e => setGradoFormData(prev => ({ ...prev, name: e.target.value }))}
+                      placeholder="Ej. Séptimo, Octavo, Noveno..."
+                      className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-600 transition-all"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                      Nivel Numérico (1 al 12) <span className="text-rose-500">*</span>
+                    </label>
+                    <input
+                      required
+                      type="number"
+                      min="1"
+                      max="12"
+                      value={gradoFormData.numericLevel}
+                      onChange={e => setGradoFormData(prev => ({ ...prev, numericLevel: e.target.value }))}
+                      placeholder="Ej. 7"
+                      className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-600 transition-all"
+                    />
+                    <p className="text-[11px] text-slate-400 mt-1">
+                      Permite organizar y ordenar jerárquicamente los cursos y el plan de estudios.
+                    </p>
+                  </div>
+                </div>
+
+                {/* Footer */}
+                <div className="px-6 py-4 border-t border-slate-100 bg-slate-50/60 flex items-center justify-end gap-3 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleCloseGradoModal}
+                    disabled={isSubmittingGrado}
+                    className="px-4 py-2.5 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100 font-semibold text-xs transition-colors cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSubmittingGrado}
+                    className="px-5 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white font-bold text-xs shadow-xs transition-colors cursor-pointer flex items-center gap-2"
+                  >
+                    <Save className="w-4 h-4" />
+                    <span>{isSubmittingGrado ? 'Guardando...' : editingGrado ? 'Actualizar Grado' : 'Guardar Grado'}</span>
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
+
+        {/* ============================================================ */}
+        {/* MODAL PARA CREAR / EDITAR CURSO                              */}
+        {/* ============================================================ */}
+        {isCourseModalOpen && (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-slate-900/60 backdrop-blur-xs overflow-y-auto"
+            onClick={handleCloseCourseModal}
+          >
+            <div
+              className="relative w-full max-w-lg my-auto bg-white rounded-3xl shadow-2xl border border-purple-100 overflow-hidden flex flex-col max-h-[92vh] animate-in zoom-in-95 duration-150"
+              onClick={e => e.stopPropagation()}
+            >
+              {/* Encabezado del modal */}
+              <div className="px-6 py-5 border-b border-gray-100 bg-white flex items-center justify-between shrink-0">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-2xl bg-slate-100 border border-slate-200/80 text-slate-700 flex items-center justify-center">
+                    <Building2 className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-base sm:text-lg font-black text-slate-900 tracking-tight">
+                      {editingCourse ? 'Editar Curso' : 'Nuevo Curso'}
+                    </h3>
+                    <p className="text-xs text-slate-500 font-medium">
+                      {editingCourse
+                        ? 'Modifica los datos del curso, sección, aula y director.'
+                        : 'Abre un nuevo curso asignando grado, sección y aula física.'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleCloseCourseModal}
+                  disabled={isSubmittingCourse}
+                  className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-500 hover:text-slate-700 transition-colors cursor-pointer"
+                  aria-label="Cerrar modal"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Formulario */}
+              <form onSubmit={handleSaveCourse} className="flex flex-col flex-1 overflow-hidden">
+                <div className="p-6 space-y-4 overflow-y-auto">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                        Grado Escolar <span className="text-rose-500">*</span>
+                      </label>
+                      <select
+                        required
+                        value={courseFormData.gradoId}
+                        onChange={e => setCourseFormData(prev => ({ ...prev, gradoId: e.target.value }))}
+                        className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm text-slate-800 bg-white focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-600 transition-all"
+                      >
+                        <option value="">Selecciona el Grado</option>
+                        {grados.map(item => (
+                          <option key={item.id} value={item.id}>
+                            {item.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                        Sección (A, B, C...) <span className="text-rose-500">*</span>
+                      </label>
+                      <input
+                        required
+                        type="text"
+                        placeholder="Ej. A"
+                        value={courseFormData.section}
+                        onChange={e => setCourseFormData(prev => ({ ...prev, section: e.target.value }))}
+                        className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-600 transition-all uppercase"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                      Salón Físico / Aula <span className="text-rose-500">*</span>
+                    </label>
+                    <select
+                      required
+                      value={courseFormData.salonId}
+                      onChange={e => setCourseFormData(prev => ({ ...prev, salonId: e.target.value }))}
+                      className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm text-slate-800 bg-white focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-600 transition-all"
+                    >
+                      <option value="">Seleccionar salón físico</option>
+                      {salones.map(item => (
+                        <option key={item.id} value={item.id}>
+                          {item.name} · {item.building || 'Sin bloque'}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                      Director de Curso <span className="text-slate-400 font-normal">(Opcional)</span>
+                    </label>
+                    <select
+                      value={courseFormData.directorId}
+                      onChange={e => setCourseFormData(prev => ({ ...prev, directorId: e.target.value }))}
+                      className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm text-slate-800 bg-white focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-600 transition-all"
+                    >
+                      <option value="">Sin director asignado</option>
+                      {teachers.map(t => (
+                        <option key={t.id} value={t.id}>
+                          {t.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {/* Footer */}
+                <div className="px-6 py-4 border-t border-slate-100 bg-slate-50/60 flex items-center justify-end gap-3 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleCloseCourseModal}
+                    disabled={isSubmittingCourse}
+                    className="px-4 py-2.5 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100 font-semibold text-xs transition-colors cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSubmittingCourse}
+                    className="px-5 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white font-bold text-xs shadow-xs transition-colors cursor-pointer flex items-center gap-2"
+                  >
+                    <Save className="w-4 h-4" />
+                    <span>{isSubmittingCourse ? 'Guardando...' : editingCourse ? 'Actualizar Curso' : 'Guardar Curso'}</span>
                   </button>
                 </div>
               </form>

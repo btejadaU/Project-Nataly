@@ -156,19 +156,27 @@ export function AuthProvider({ children }) {
     };
   }, [sessionUserId]);
 
-  // Lógica de inactividad: Cierre de sesión automático tras 5 minutos sin interacción.
-  // Se registra solo la marca de tiempo por evento (barato incluso con mousemove/scroll)
-  // y se verifica periódicamente y al volver la app a primer plano.
+  // Lógica de inactividad: Cierre de sesión automático tras 5 minutos de inactividad en PRIMER PLANO.
+  // Si la aplicación se minimiza o pasa a segundo plano (visibilityState === 'hidden'),
+  // el contador de inactividad se pausa para no cerrar la sesión mientras el usuario usa otra app o tiene la pantalla apagada.
   useEffect(() => {
     if (!sessionUserId) return undefined;
 
     let lastActivity = Date.now();
+    let hiddenSince = document.visibilityState === 'hidden' ? Date.now() : null;
     let isSigningOut = false;
+
     const markActivity = () => {
-      lastActivity = Date.now();
+      if (document.visibilityState === 'visible') {
+        lastActivity = Date.now();
+      }
     };
+
     const checkInactivity = async () => {
-      if (isSigningOut || Date.now() - lastActivity < INACTIVITY_TIME) return;
+      // Nunca cerrar sesión mientras la app está en segundo plano o con pantalla apagada
+      if (isSigningOut || document.visibilityState === 'hidden') return;
+      if (Date.now() - lastActivity < INACTIVITY_TIME) return;
+
       isSigningOut = true;
       try {
         await supabase?.auth.signOut();
@@ -177,8 +185,21 @@ export function AuthProvider({ children }) {
       }
       showInactivityNotice().catch(() => undefined);
     };
+
     const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible') checkInactivity();
+      if (document.visibilityState === 'hidden') {
+        hiddenSince = Date.now();
+      } else if (document.visibilityState === 'visible') {
+        // Descontar el tiempo que la app estuvo en segundo plano para que no cuente como inactividad
+        if (hiddenSince !== null) {
+          const timeInBackground = Date.now() - hiddenSince;
+          lastActivity += timeInBackground;
+          hiddenSince = null;
+        }
+        // Reanudar el auto-refresh del token de Supabase al volver a primer plano
+        supabase?.auth.startAutoRefresh?.();
+        checkInactivity();
+      }
     };
 
     ACTIVITY_EVENTS.forEach(event => window.addEventListener(event, markActivity, ACTIVITY_LISTENER_OPTIONS));

@@ -91,17 +91,17 @@ export default function TeacherNewTaskModal({
         aria-labelledby="new-task-modal-title"
       >
         {/* Header */}
-        <div className="p-5 sm:p-6 border-b border-purple-100 flex items-center justify-between bg-gradient-to-r from-purple-50/80 via-indigo-50/40 to-white">
+        <div className="p-5 sm:p-6 border-b border-gray-100 flex items-center justify-between bg-white shrink-0">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-2xl bg-purple-100 text-purple-700 flex items-center justify-center shrink-0 shadow-2xs">
+            <div className="w-10 h-10 rounded-2xl bg-slate-100 border border-slate-200/80 text-slate-700 flex items-center justify-center shrink-0">
               <Plus className="w-5 h-5" />
             </div>
             <div className="min-w-0">
               <h3 id="new-task-modal-title" className="text-base font-black text-slate-900 truncate">
                 Nueva Tarea Escolar
               </h3>
-              <p className="text-xs text-slate-600 mt-0.5 truncate">
-                Para: <strong className="text-purple-700">{currentClass.subjectName} ({currentClass.gradeName})</strong>
+              <p className="text-xs text-slate-500 mt-0.5 truncate font-medium">
+                Para: <strong className="text-slate-800">{currentClass.subjectName} ({currentClass.gradeName})</strong>
               </p>
             </div>
           </div>
@@ -109,10 +109,10 @@ export default function TeacherNewTaskModal({
           <button
             type="button"
             onClick={onClose}
-            className="rounded-xl p-2 text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer shrink-0"
+            className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-500 hover:text-slate-700 transition-colors cursor-pointer shrink-0"
             aria-label="Cerrar modal de creación"
           >
-            <X className="w-5 h-5" />
+            <X className="w-4 h-4" />
           </button>
         </div>
 

@@ -136,9 +136,9 @@ export default function TeacherAttendanceModal({
         aria-labelledby="attendance-modal-title"
       >
         {/* Cabecera del Modal */}
-        <div className="p-5 border-b border-purple-100 flex items-center justify-between bg-gradient-to-r from-purple-50/80 via-indigo-50/40 to-white">
+        <div className="p-5 border-b border-gray-100 flex items-center justify-between bg-white shrink-0">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-2xl bg-purple-100 text-purple-700 flex items-center justify-center shrink-0 shadow-2xs">
+            <div className="w-10 h-10 rounded-2xl bg-slate-100 border border-slate-200/80 text-slate-700 flex items-center justify-center shrink-0">
               <ClipboardCheck className="w-5 h-5" />
             </div>
             <div className="min-w-0">
@@ -148,7 +148,7 @@ export default function TeacherAttendanceModal({
                   Control de Asistencia
                 </h3>
               </div>
-              <p className="text-xs text-slate-600 mt-0.5 truncate">
+              <p className="text-xs text-slate-500 mt-0.5 truncate font-medium">
                 {currentClass.subjectName} · {currentClass.gradeName} ({students.length} estudiantes)
               </p>
             </div>
@@ -156,10 +156,10 @@ export default function TeacherAttendanceModal({
           <button
             type="button"
             onClick={onClose}
-            className="rounded-xl p-2 text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer shrink-0"
+            className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-500 hover:text-slate-700 transition-colors cursor-pointer shrink-0"
             aria-label="Cerrar modal de asistencia"
           >
-            <X className="w-5 h-5" />
+            <X className="w-4 h-4" />
           </button>
         </div>
 

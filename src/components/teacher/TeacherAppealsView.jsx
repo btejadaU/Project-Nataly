@@ -29,7 +29,7 @@ export default function TeacherAppealsView({
   onOpenAppealModal,
   onBackToClasses
 }) {
-  const { teacherClassesMap } = useApp ? useApp() : {};
+  const { teacherClassesMap } = useApp();
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCourseId, setSelectedCourseId] = useState('ALL');
   const [selectedSubjectId, setSelectedSubjectId] = useState('ALL');

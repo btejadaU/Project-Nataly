@@ -137,3 +137,79 @@ export function generateScheduleTimeline(startHour = '07:00', totalSlots = 6, br
 
   return timeline;
 }
+
+/**
+ * Valida conflictos y colisiones de horario:
+ * - Cruce de Docente: El mismo profesor programado en dos salones a la misma hora
+ * - Cruce de Aula: Dos asignaturas simultáneas en el mismo salón físico
+ * - Cruce de Curso: El mismo curso con dos materias en la misma franja
+ *
+ * @param {Object} params
+ * @returns {Object|null} { type, message } o null si no hay conflicto
+ */
+export function checkScheduleCollision({
+  blockData,
+  allBlocks = [],
+  activeCourse = null,
+  courses = [],
+  subjects = [],
+  salones = [],
+  editingBlockId = null
+}) {
+  if (!blockData || blockData.blockType === 'break') return null;
+  if (!blockData.dayOfWeek || !blockData.startTime || !blockData.endTime) return null;
+
+  const startMin = timeToMinutes(blockData.startTime);
+  const endMin = timeToMinutes(blockData.endTime);
+
+  if (startMin >= endMin) {
+    return {
+      type: 'invalid_range',
+      message: 'La hora de inicio debe ser anterior a la hora de fin.'
+    };
+  }
+
+  const targetDay = Number(blockData.dayOfWeek);
+
+  for (const b of allBlocks) {
+    if (editingBlockId && b.id === editingBlockId) continue;
+    if (Number(b.day_of_week) !== targetDay) continue;
+
+    const overlap = doTimeRangesOverlap(blockData.startTime, blockData.endTime, b.start_time, b.end_time);
+    if (!overlap) continue;
+
+    const bTimeFmt = `${b.start_time.slice(0, 5)} - ${b.end_time.slice(0, 5)}`;
+    const bCourse = courses.find(g => g.id === b.class_group_id);
+    const bSubject = subjects.find(s => s.id === b.subject_id);
+
+    // 1. Cruce de Docente: Impedir que el mismo profesor sea programado en dos salones distintos en la misma franja
+    if (blockData.teacherId && b.teacher_id === blockData.teacherId) {
+      const otherCourse = bCourse?.name || 'otro curso';
+      return {
+        type: 'teacher',
+        message: `El docente ya tiene una clase asignada en ${otherCourse} a esta hora (${bTimeFmt}).`
+      };
+    }
+
+    // 2. Cruce de Aula: Validar que un salón/aula física no tenga dos asignaturas simultáneamente
+    if (activeCourse?.salonId && bCourse?.salonId === activeCourse.salonId && b.class_group_id !== activeCourse.id) {
+      const salonObj = salones.find(s => s.id === activeCourse.salonId);
+      const salonName = salonObj?.name || activeCourse?.salon || 'el aula';
+      const otherCourse = bCourse?.name || 'otro curso';
+      return {
+        type: 'salon',
+        message: `El salón "${salonName}" ya se encuentra ocupado por ${otherCourse} en esta franja horaria (${bTimeFmt}).`
+      };
+    }
+
+    // 3. Cruce de Curso: El mismo curso ya tiene asignada otra asignatura en esta franja
+    if (activeCourse && b.class_group_id === activeCourse.id) {
+      return {
+        type: 'course',
+        message: `El curso ${activeCourse.name} ya tiene asignada la materia "${bSubject?.name || 'otra asignatura'}" a esta misma hora (${bTimeFmt}).`
+      };
+    }
+  }
+
+  return null;
+}

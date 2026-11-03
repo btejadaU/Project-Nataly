@@ -81,16 +81,16 @@ export default function AllGradesModal({
         aria-labelledby="all-grades-modal-title"
       >
         {/* Cabecera del modal */}
-        <div className="p-5 bg-linear-to-r from-purple-700 via-indigo-700 to-purple-800 text-white flex items-center justify-between">
+        <div className="p-5 bg-white border-b border-gray-100 flex items-center justify-between shrink-0">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-white/20 border border-white/30 flex items-center justify-center shadow-xs">
-              <BookOpen className="w-5 h-5 text-white" />
+            <div className="w-10 h-10 rounded-2xl bg-slate-100 border border-slate-200/80 flex items-center justify-center shrink-0">
+              <BookOpen className="w-5 h-5 text-slate-600" />
             </div>
             <div>
-              <h3 id="all-grades-modal-title" className="text-base sm:text-lg font-black tracking-tight leading-snug">
+              <h3 id="all-grades-modal-title" className="text-base sm:text-lg font-black text-slate-900 tracking-tight leading-snug">
                 Historial Completo de Calificaciones
               </h3>
-              <p className="text-xs text-purple-100 opacity-90">
+              <p className="text-xs text-slate-500 font-medium">
                 {studentName} {gradeName ? `· Grado ${gradeName}` : ''}
               </p>
             </div>
@@ -98,7 +98,7 @@ export default function AllGradesModal({
           <button
             type="button"
             onClick={onClose}
-            className="w-8 h-8 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center text-white transition-all cursor-pointer"
+            className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-500 hover:text-slate-700 transition-colors cursor-pointer"
             aria-label="Cerrar historial"
           >
             <X className="w-4 h-4" />

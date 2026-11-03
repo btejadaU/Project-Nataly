@@ -1,5 +1,6 @@
 import { countBy, groupBy, indexBy } from '../utils/collections.js';
 import { getCachedProfiles, saveCachedProfiles } from '../utils/profilesCache.js';
+import { normalizeScheduleBlock } from '../services/masterScheduleService.js';
 
 export const dayNames = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
 const gradeNumberByName = { Sexto: '6', Séptimo: '7', Octavo: '8', Noveno: '9', Décimo: '10', Undécimo: '11' };
@@ -406,26 +407,35 @@ export function buildAppData(raw, options = {}) {
     };
   });
 
-  const scheduleByDay = groupBy(raw.horarios || [], item => item.day_of_week);
+  const normalizedRawHorarios = (raw.horarios || []).map(item => normalizeScheduleBlock(item, gradesById)).filter(Boolean);
+
+  const scheduleByDay = groupBy(normalizedRawHorarios, item => item.day_of_week);
   const schedule = dayNames.slice(1).map((day, index) => ({
     day,
     periods: (scheduleByDay.get(index + 1) || []).map(item => {
-      const course = gradesById.get(item.class_group_id);
-      const startFmt = (item.start_time || '').slice(0, 5);
-      const endFmt = (item.end_time || '').slice(0, 5);
+      const course = gradesById.get(item.class_group_id || item.curso_id);
+      const startFmt = (item.hora_inicio || item.start_time || '').slice(0, 5);
+      const endFmt = (item.hora_fin || item.end_time || '').slice(0, 5);
       return {
         id: item.id,
         time: `${startFmt} - ${endFmt}`,
-        startTime: item.start_time,
-        endTime: item.end_time,
+        startTime: startFmt,
+        endTime: endFmt,
         dayOfWeek: item.day_of_week,
-        subjectId: item.subject_id,
-        teacherId: item.teacher_id,
-        classGroupId: item.class_group_id,
-        subject: subjectsById.get(item.subject_id)?.name || (item.is_break ? item.label : 'Clase'),
-        teacher: teachersById.get(item.teacher_id)?.name || '',
+        dia: item.dia,
+        subjectId: item.subject_id || item.materia_id,
+        materia_id: item.materia_id || item.subject_id,
+        teacherId: item.teacher_id || item.docente_id,
+        docente_id: item.docente_id || item.teacher_id,
+        classGroupId: item.class_group_id || item.curso_id,
+        curso_id: item.curso_id || item.class_group_id,
+        salon_id: item.salon_id || course?.salonId || course?.salon,
+        subject: subjectsById.get(item.subject_id || item.materia_id)?.name || (item.is_break ? item.label : 'Clase'),
+        subjectName: subjectsById.get(item.subject_id || item.materia_id)?.name || (item.is_break ? item.label : 'Clase'),
+        teacher: teachersById.get(item.teacher_id || item.docente_id)?.name || '',
+        teacherName: teachersById.get(item.teacher_id || item.docente_id)?.name || '',
         courseName: course?.name || 'Curso',
-        room: course?.salon || 'Aula',
+        room: course?.salon || item.salon_id || 'Aula',
         topic: item.topic,
         homeworkDue: null,
         isBreak: item.is_break,
@@ -466,8 +476,8 @@ export function buildAppData(raw, options = {}) {
       : Object.values(cachedProfiles).filter(Boolean),
     students,
     schedule,
-    rawHorarios: raw.horarios || [],
-    horarios: raw.horarios || [],
+    rawHorarios: normalizedRawHorarios,
+    horarios: normalizedRawHorarios,
     tasks,
     alerts,
     attendances: raw.asistencias || [],

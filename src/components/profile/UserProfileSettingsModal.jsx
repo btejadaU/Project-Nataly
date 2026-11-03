@@ -17,17 +17,28 @@ import {
   AlertCircle,
   LoaderCircle,
   BookOpen,
-  Users
+  Users,
+  Fingerprint,
+  Smartphone
 } from 'lucide-react';
 import Swal from 'sweetalert2';
+import { supabase } from '../../lib/supabase';
 import { useAuth } from '../../context/AuthContext';
 import { useApp } from '../../context/AppContext';
 import { escapeHtml } from '../../utils/formatters';
 import { useScrollLock } from '../../utils/useScrollLock';
+import {
+  checkBiometricStatus,
+  saveBiometricCredentials,
+  clearBiometricCredentials,
+  setDeclinedBiometricPrompt,
+  isNativeAndroidPlatform,
+  openBiometricSettings
+} from '../../services/biometricAuth';
 
 export default function UserProfileSettingsModal({ isOpen, onClose }) {
   useScrollLock(isOpen);
-  const { profile, role, updatePassword, updateEmail, updatePhone } = useAuth();
+  const { session, profile, role, updatePassword, updateEmail, updatePhone } = useAuth();
   const { activeTeacher, students } = useApp();
 
   const [activeTab, setActiveTab] = useState('profile'); // 'profile' | 'security'
@@ -39,7 +50,33 @@ export default function UserProfileSettingsModal({ isOpen, onClose }) {
   const [showCurrentPassword, setShowCurrentPassword] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isTogglingBiometric, setIsTogglingBiometric] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
+  const [biometricStatus, setBiometricStatus] = useState(() => ({
+    isNative: isNativeAndroidPlatform(),
+    available: false,
+    hasCredentials: false,
+    hasHardware: false,
+    isEnrolled: false,
+    statusReason: '',
+    savedRole: '',
+    savedIdentifier: ''
+  }));
+
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    const refreshBio = () => {
+      checkBiometricStatus().then(setBiometricStatus);
+    };
+    refreshBio();
+
+    window.addEventListener('focus', refreshBio);
+    document.addEventListener('visibilitychange', refreshBio);
+    return () => {
+      window.removeEventListener('focus', refreshBio);
+      document.removeEventListener('visibilitychange', refreshBio);
+    };
+  }, [isOpen]);
 
   const resetPasswordForm = () => {
     setCurrentPassword('');
@@ -157,6 +194,20 @@ export default function UserProfileSettingsModal({ isOpen, onClose }) {
         return;
       }
 
+      if (biometricStatus.hasCredentials) {
+        const identifierToSave =
+          biometricStatus.savedIdentifier ||
+          localStorage.getItem('nataly_saved_identifier') ||
+          profile?.document_number ||
+          profile?.email ||
+          '';
+        await saveBiometricCredentials({
+          role: role || biometricStatus.savedRole,
+          identifier: identifierToSave,
+          password: newPassword
+        });
+      }
+
       resetPasswordForm();
 
       Swal.fire({
@@ -179,6 +230,128 @@ export default function UserProfileSettingsModal({ isOpen, onClose }) {
       setErrorMessage(err.message || 'Error inesperado.');
     } finally {
       setIsSubmitting(false);
+    }
+  };
+
+  const handleToggleBiometric = async () => {
+    if (isTogglingBiometric || !biometricStatus.available) return;
+
+    if (biometricStatus.hasCredentials) {
+      setIsTogglingBiometric(true);
+      try {
+        await clearBiometricCredentials();
+        setDeclinedBiometricPrompt(true);
+        setBiometricStatus(prev => ({ ...prev, hasCredentials: false }));
+        await Swal.fire({
+          title: 'Huella desactivada',
+          text: 'Se ha desvinculado el acceso con huella dactilar en este dispositivo.',
+          icon: 'info',
+          timer: 2200,
+          showConfirmButton: false,
+          customClass: {
+            popup: 'dark-swal',
+            title: 'dark-swal-title',
+            htmlContainer: 'dark-swal-content'
+          },
+          buttonsStyling: false
+        });
+      } finally {
+        setIsTogglingBiometric(false);
+      }
+      return;
+    }
+
+    // Si está desactivado y el usuario desea activarlo desde el modal:
+    // Solicitar su contraseña actual (o tomarla si ya la escribió en el campo) para cifrarla en el Keystore
+    let passwordToSave = currentPassword.trim();
+    if (!passwordToSave) {
+      const promptRes = await Swal.fire({
+        title: 'Activar ingreso con huella',
+        text: 'Ingresa tu contraseña actual para vincular tu huella dactilar de forma segura en este dispositivo:',
+        input: 'password',
+        inputPlaceholder: 'Tu contraseña actual',
+        showCancelButton: true,
+        confirmButtonText: 'Vincular huella',
+        cancelButtonText: 'Cancelar',
+        customClass: {
+          popup: 'dark-swal',
+          title: 'dark-swal-title',
+          htmlContainer: 'dark-swal-content',
+          confirmButton: 'primary-btn dark-swal-confirm',
+          cancelButton: 'dark-swal-cancel'
+        },
+        buttonsStyling: false,
+        inputValidator: (value) => {
+          if (!value || !value.trim()) {
+            return 'Debes ingresar tu contraseña actual.';
+          }
+          return null;
+        }
+      });
+
+      if (!promptRes.isConfirmed || !promptRes.value) {
+        return;
+      }
+      passwordToSave = String(promptRes.value).trim();
+    }
+
+    setIsTogglingBiometric(true);
+    setErrorMessage('');
+    try {
+      const authEmail = session?.user?.email || profile?.email;
+      if (supabase && authEmail) {
+        const { error: verifyErr } = await supabase.auth.signInWithPassword({
+          email: authEmail,
+          password: passwordToSave
+        });
+        if (verifyErr) {
+          setErrorMessage('La contraseña ingresada es incorrecta. No se pudo activar la huella.');
+          setIsTogglingBiometric(false);
+          return;
+        }
+      }
+
+      const identifierToSave =
+        biometricStatus.savedIdentifier ||
+        localStorage.getItem('nataly_saved_identifier') ||
+        profile?.document_number ||
+        profile?.email ||
+        '';
+
+      const saved = await saveBiometricCredentials({
+        role: role || profile?.role || biometricStatus.savedRole,
+        identifier: identifierToSave,
+        password: passwordToSave
+      });
+
+      if (saved) {
+        setDeclinedBiometricPrompt(false);
+        setBiometricStatus(prev => ({
+          ...prev,
+          hasCredentials: true,
+          savedRole: role || profile?.role || prev.savedRole,
+          savedIdentifier: identifierToSave
+        }));
+        await Swal.fire({
+          title: '¡Huella dactilar activada!',
+          text: 'La próxima vez que abras la aplicación podrás iniciar sesión automáticamente poniendo tu huella.',
+          icon: 'success',
+          timer: 2600,
+          showConfirmButton: false,
+          customClass: {
+            popup: 'dark-swal',
+            title: 'dark-swal-title',
+            htmlContainer: 'dark-swal-content'
+          },
+          buttonsStyling: false
+        });
+      } else {
+        setErrorMessage('No se pudo guardar la configuración biométrica en este dispositivo.');
+      }
+    } catch (err) {
+      setErrorMessage(err?.message || 'Error al vincular la huella dactilar.');
+    } finally {
+      setIsTogglingBiometric(false);
     }
   };
 
@@ -286,11 +459,11 @@ export default function UserProfileSettingsModal({ isOpen, onClose }) {
         onClick={(e) => e.stopPropagation()}
       >
         {/* Cabecera de la Ventana */}
-        <div className="p-5 sm:p-6 bg-linear-to-r from-purple-700 via-indigo-700 to-purple-800 text-white relative shrink-0">
+        <div className="p-5 sm:p-6 bg-white border-b border-gray-100 relative shrink-0">
           <button
             type="button"
             onClick={onClose}
-            className="absolute top-4 right-4 w-9 h-9 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center transition-all cursor-pointer shadow-xs active:scale-95"
+            className="absolute top-4 right-4 w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-500 hover:text-slate-700 flex items-center justify-center transition-colors cursor-pointer active:scale-95"
             title="Cerrar ventana"
             aria-label="Cerrar ventana"
           >
@@ -298,32 +471,32 @@ export default function UserProfileSettingsModal({ isOpen, onClose }) {
           </button>
 
           <div className="flex items-center gap-3.5">
-            <div className="w-12 h-12 rounded-2xl bg-white/20 border border-white/30 text-white flex items-center justify-center shrink-0 shadow-md">
-              <RoleIconComponent className="w-6 h-6 text-white" />
+            <div className="w-12 h-12 rounded-2xl bg-slate-100 border border-slate-200/80 text-slate-700 flex items-center justify-center shrink-0">
+              <RoleIconComponent className="w-6 h-6 text-slate-700" />
             </div>
 
             <div className="min-w-0 flex-1">
-              <span className="inline-block text-[10px] font-extrabold uppercase tracking-wider bg-white/20 px-2.5 py-0.5 rounded-full border border-white/20">
+              <span className="inline-block text-[10px] font-extrabold uppercase tracking-wider bg-slate-100 text-slate-700 px-2.5 py-0.5 rounded-full border border-slate-200">
                 {roleName}
               </span>
-              <h3 className="text-lg font-black text-white truncate mt-1">
+              <h3 className="text-lg font-black text-slate-900 truncate mt-1">
                 {profile?.full_name || 'Mi Perfil'}
               </h3>
-              <p className="text-xs text-purple-100 truncate opacity-90">
+              <p className="text-xs text-slate-500 truncate font-medium">
                 {isPlaceholderEmail ? 'Sin correo personal vinculado' : profile?.email}
               </p>
             </div>
           </div>
 
           {/* Selector de Pestañas */}
-          <div className="flex gap-2 mt-5 bg-black/15 p-1 rounded-2xl">
+          <div className="flex gap-2 mt-5 bg-slate-100 p-1 rounded-2xl border border-slate-200/60">
             <button
               type="button"
               onClick={() => setActiveTab('profile')}
               className={`flex-1 flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl text-xs font-bold transition-all cursor-pointer ${
                 activeTab === 'profile'
-                  ? 'bg-white text-purple-900 shadow-sm'
-                  : 'text-white/80 hover:text-white hover:bg-white/10'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-white/50'
               }`}
             >
               <User className="w-3.5 h-3.5" />
@@ -334,8 +507,8 @@ export default function UserProfileSettingsModal({ isOpen, onClose }) {
               onClick={() => setActiveTab('security')}
               className={`flex-1 flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl text-xs font-bold transition-all cursor-pointer ${
                 activeTab === 'security'
-                  ? 'bg-white text-purple-900 shadow-sm'
-                  : 'text-white/80 hover:text-white hover:bg-white/10'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-white/50'
               }`}
             >
               <KeyRound className="w-3.5 h-3.5" />
@@ -633,6 +806,113 @@ export default function UserProfileSettingsModal({ isOpen, onClose }) {
           {/* PESTAÑA 2: SEGURIDAD Y CAMBIO DE CONTRASEÑA */}
           {activeTab === 'security' && (
             <div className="space-y-4 animate-in fade-in duration-150">
+              {biometricStatus.available ? (
+                <div className="bg-indigo-50/70 rounded-2xl p-4 border border-indigo-100 flex items-center justify-between gap-3">
+                  <div className="flex items-start gap-3 min-w-0">
+                    <div className="w-9 h-9 rounded-xl bg-indigo-100 text-indigo-700 flex items-center justify-center shrink-0 mt-0.5">
+                      <Fingerprint className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <p className="text-xs font-bold text-indigo-950">
+                          Inicio con Huella Dactilar
+                        </p>
+                        <span
+                          className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                            biometricStatus.hasCredentials
+                              ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                              : 'bg-slate-200/80 text-slate-600'
+                          }`}
+                        >
+                          {biometricStatus.hasCredentials ? 'Activo' : 'Inactivo'}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-indigo-900/80 leading-snug mt-1">
+                        {biometricStatus.hasCredentials
+                          ? 'El lector de huella se abrirá automáticamente al iniciar la aplicación para ingresar sin escribir la contraseña.'
+                          : 'Actívalo para iniciar sesión automáticamente solo poniendo tu huella dactilar.'}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={biometricStatus.hasCredentials}
+                    aria-label="Activar o desactivar inicio con huella dactilar"
+                    disabled={isTogglingBiometric}
+                    onClick={handleToggleBiometric}
+                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-purple-500 focus:ring-offset-2 disabled:opacity-50 ${
+                      biometricStatus.hasCredentials ? 'bg-purple-600' : 'bg-slate-300'
+                    }`}
+                  >
+                    <span
+                      className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ease-in-out ${
+                        biometricStatus.hasCredentials ? 'translate-x-5' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+              ) : !biometricStatus.isNative ? (
+                <div className="bg-slate-50/90 rounded-2xl p-4 border border-slate-200/90 flex items-start justify-between gap-3">
+                  <div className="flex items-start gap-3 min-w-0">
+                    <div className="w-9 h-9 rounded-xl bg-purple-100/80 text-purple-600 flex items-center justify-center shrink-0 mt-0.5">
+                      <Fingerprint className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <p className="text-xs font-bold text-slate-800">
+                          Inicio con Huella Dactilar
+                        </p>
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-100 text-purple-800 border border-purple-200">
+                          <Smartphone className="w-3 h-3" />
+                          Exclusivo de la App
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-600 leading-snug mt-1">
+                        Esta función es exclusiva de la aplicación móvil en Android. Desde tu teléfono podrás activar el ingreso automático poniendo tu huella dactilar.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="bg-amber-50/70 rounded-2xl p-4 border border-amber-200/90 flex items-start justify-between gap-3">
+                  <div className="flex items-start gap-3 min-w-0">
+                    <div className="w-9 h-9 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0 mt-0.5">
+                      <Fingerprint className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-amber-950">
+                        {biometricStatus.statusReason === 'none_enrolled'
+                          ? 'Huella no registrada en el teléfono'
+                          : 'Lector de huella dactilar'}
+                      </p>
+                      <p className="text-[11px] text-amber-900/80 leading-snug mt-1">
+                        {biometricStatus.statusReason === 'none_enrolled'
+                          ? 'Tu teléfono tiene soporte biométrico, pero aún no tienes ninguna huella dactilar registrada en Android.'
+                          : 'Configura o registra tu huella dactilar en los ajustes de seguridad de tu teléfono Android para habilitar esta función.'}
+                      </p>
+                      {biometricStatus.statusReason && (
+                        <p className="text-[10px] text-amber-800/70 font-mono mt-1">
+                          Diagnóstico Android: {biometricStatus.statusReason}
+                          {biometricStatus.authCode !== undefined && biometricStatus.authCode !== null
+                            ? ` (código ${biometricStatus.authCode})`
+                            : ''}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await openBiometricSettings();
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold shrink-0 transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    Registrar huella
+                  </button>
+                </div>
+              )}
+
               <div className="bg-purple-50/60 rounded-2xl p-4 border border-purple-100 flex items-start gap-3">
                 <Shield className="w-5 h-5 text-purple-600 shrink-0 mt-0.5" />
                 <p className="text-xs text-purple-900 leading-relaxed font-medium">
