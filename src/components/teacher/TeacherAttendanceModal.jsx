@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { X, ClipboardCheck, Calendar, CheckCircle2, AlertCircle, LoaderCircle, Users } from 'lucide-react';
+import { X, ClipboardCheck, Calendar, LoaderCircle, Users } from 'lucide-react';
 import { toLocalISODate } from '../../utils/formatters';
+import { useScrollLock } from '../../utils/useScrollLock';
 
 export default function TeacherAttendanceModal({
   isOpen,
@@ -13,15 +14,17 @@ export default function TeacherAttendanceModal({
   saveAttendance,
   saveAttendanceBatch
 }) {
+  useScrollLock(isOpen);
   const [attendanceDate, setAttendanceDate] = useState(() => toLocalISODate());
   const [attendanceStatuses, setAttendanceStatuses] = useState({});
   const [attendanceSaving, setAttendanceSaving] = useState(false);
   const [attendanceSavedMessage, setAttendanceSavedMessage] = useState('');
 
-  // Inicializar estado cuando se abre el modal o cambia la clase/fecha
+  // Inicializar estado cuando se abre el modal o cambia la clase
   useEffect(() => {
     if (!isOpen || !currentClass) return;
     const initialDate = toLocalISODate();
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setAttendanceDate(initialDate);
     setAttendanceSavedMessage('');
 
@@ -48,33 +51,14 @@ export default function TeacherAttendanceModal({
       }
     };
 
-    const originalOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
     window.addEventListener('keydown', handleKeyDown);
 
     return () => {
-      document.body.style.overflow = originalOverflow;
       window.removeEventListener('keydown', handleKeyDown);
     };
   }, [isOpen, onClose]);
 
   if (!isOpen || !currentClass) return null;
-
-  const handleDateChange = (newDate) => {
-    setAttendanceDate(newDate);
-    setAttendanceSavedMessage('');
-    const updated = {};
-    for (const st of students) {
-      const existing = attendanceLookup?.get(
-        `${st.id}:${currentClass.gradeId}:${currentClass.subjectId ?? ''}:${newDate}`
-      );
-      updated[st.id] = {
-        status: existing?.status || 'presente',
-        note: existing?.note || ''
-      };
-    }
-    setAttendanceStatuses(updated);
-  };
 
   const handleSaveAll = async (e) => {
     e.preventDefault();

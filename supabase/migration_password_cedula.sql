@@ -231,8 +231,8 @@ begin
 end;
 $$;
 
-revoke all on function public.crear_usuario_por_admin(text, text, text, text, text) from public;
-grant execute on function public.crear_usuario_por_admin(text, text, text, text, text) to anon, authenticated, service_role;
+revoke all on function public.crear_usuario_por_admin(text, text, text, text, text) from public, anon;
+grant execute on function public.crear_usuario_por_admin(text, text, text, text, text) to authenticated, service_role;
 
 -- 6. Reparación automática de cuentas ya existentes (evita error HTTP 500 en el servidor Auth de Supabase)
 update auth.users

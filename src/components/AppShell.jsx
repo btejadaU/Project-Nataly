@@ -1,7 +1,7 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useApp } from '../context/AppContext';
 import Header from './Header';
-import { useScrollLock } from '../utils/useScrollLock';
+import { useScrollLock, activateGhostEventShield } from '../utils/useScrollLock';
 import {
   Award,
   BookOpen,
@@ -47,10 +47,7 @@ export default function AppShell({ children }) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const items = navigation[currentRole] || [];
 
-  const isDismissingRef = useRef(false);
-  const dismissTimerRef = useRef(null);
-
-  const closeSidebar = (event) => {
+  const closeSidebar = useCallback((event) => {
     if (event) {
       if (typeof event.stopPropagation === 'function') {
         event.stopPropagation();
@@ -64,16 +61,10 @@ export default function AppShell({ children }) {
     }
 
     // Activar escudo global durante 400ms para interceptar y aniquilar cualquier ghost-click en móvil
-    isDismissingRef.current = true;
-    if (dismissTimerRef.current) {
-      clearTimeout(dismissTimerRef.current);
-    }
-    dismissTimerRef.current = setTimeout(() => {
-      isDismissingRef.current = false;
-    }, 400);
+    activateGhostEventShield(400);
 
     setSidebarOpen(false);
-  };
+  }, []);
 
   const handleNavigation = (label, path, section) => {
     if (currentRole === 'admin') {
@@ -116,32 +107,6 @@ export default function AppShell({ children }) {
     return () => window.removeEventListener('popstate', handlePopState);
   }, [currentRole, setTeacherSection]);
 
-  // Escudo global permanente en fase de captura para devorar clics fantasma que el SO móvil despacha tras touchend
-  useEffect(() => {
-    const killGhostEvents = (e) => {
-      if (isDismissingRef.current) {
-        e.stopPropagation();
-        e.stopImmediatePropagation();
-        if (e.cancelable && typeof e.preventDefault === 'function') {
-          e.preventDefault();
-        }
-      }
-    };
-
-    window.addEventListener('click', killGhostEvents, true);
-    window.addEventListener('pointerup', killGhostEvents, true);
-    window.addEventListener('touchend', killGhostEvents, true);
-
-    return () => {
-      window.removeEventListener('click', killGhostEvents, true);
-      window.removeEventListener('pointerup', killGhostEvents, true);
-      window.removeEventListener('touchend', killGhostEvents, true);
-      if (dismissTimerRef.current) {
-        clearTimeout(dismissTimerRef.current);
-      }
-    };
-  }, []);
-
   // Bloquear el scroll del fondo mientras esté visible el drawer lateral
   useScrollLock(sidebarOpen);
 
@@ -159,7 +124,7 @@ export default function AppShell({ children }) {
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [sidebarOpen]);
+  }, [sidebarOpen, closeSidebar]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;

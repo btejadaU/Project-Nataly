@@ -81,3 +81,86 @@ export function formatOneFiveGrade(rawValue) {
 
   return { valid: true, value: formatted };
 }
+
+const LETTER_TO_SCORE = {
+  A: 5.0,
+  B: 4.0,
+  C: 3.0,
+  D: 2.0,
+  F: 1.0
+};
+
+/**
+ * Convierte un puntaje numérico (0.0 a 5.0) o letra existente a la letra de la escala A-F.
+ */
+export function scoreToLetterGrade(score, letterGrade = null) {
+  if (letterGrade && typeof letterGrade === 'string') {
+    const clean = letterGrade.trim().toUpperCase();
+    if (LETTER_TO_SCORE[clean] !== undefined) return clean;
+  }
+  if (score === null || score === undefined || score === '') return '—';
+  if (typeof score === 'string') {
+    const upper = score.trim().toUpperCase();
+    if (LETTER_TO_SCORE[upper] !== undefined) return upper;
+  }
+  const num = Number(score);
+  if (Number.isNaN(num)) return '—';
+  if (num >= 4.5) return 'A';
+  if (num >= 3.5) return 'B';
+  if (num >= 3.0) return 'C';
+  if (num >= 2.0) return 'D';
+  return 'F';
+}
+
+/**
+ * Formatea una calificación según la metodología institucional activa (`one_five`, `zero_hundred`, `a_f`).
+ */
+export function formatInstitutionalGrade(score, gradingSettings = null, letterGrade = null) {
+  const format = gradingSettings?.format || 'one_five';
+  if (format === 'a_f') {
+    return scoreToLetterGrade(score, letterGrade);
+  }
+  if (score === null || score === undefined || score === '') return '—';
+  const num = Number(score);
+  if (Number.isNaN(num)) return '—';
+  if (format === 'zero_hundred') {
+    return String(Math.round(num));
+  }
+  return num.toFixed(1);
+}
+
+/**
+ * Determina si una calificación es aprobatoria según la metodología institucional activa.
+ */
+export function isPassingInstitutionalGrade(score, gradingSettings = null, letterGrade = null) {
+  const format = gradingSettings?.format || 'one_five';
+  const passingValue = Number(
+    gradingSettings?.passingValue ?? (format === 'zero_hundred' ? 60 : 3.0)
+  );
+  if (score === null || score === undefined || score === '') {
+    if (format === 'a_f' && letterGrade) {
+      const mapped = LETTER_TO_SCORE[String(letterGrade).trim().toUpperCase()];
+      return mapped !== undefined ? mapped >= passingValue : false;
+    }
+    return false;
+  }
+  if (typeof score === 'string' && LETTER_TO_SCORE[score.trim().toUpperCase()] !== undefined) {
+    return LETTER_TO_SCORE[score.trim().toUpperCase()] >= passingValue;
+  }
+  const num = Number(score);
+  if (Number.isNaN(num)) return false;
+  return num >= passingValue;
+}
+
+/**
+ * Devuelve la etiqueta de referencia de la escala activa (ej. "sobre 5.0", "sobre 100", "Escala A-F").
+ */
+export function getInstitutionalScaleLabel(gradingSettings = null, style = 'sobre') {
+  const format = gradingSettings?.format || 'one_five';
+  if (format === 'a_f') {
+    return style === 'slash' ? '(A-F)' : 'Escala A-F';
+  }
+  const maxLabel = format === 'zero_hundred' ? '100' : '5.0';
+  return style === 'slash' ? `/ ${maxLabel}` : `sobre ${maxLabel}`;
+}
+

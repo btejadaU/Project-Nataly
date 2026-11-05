@@ -8,9 +8,7 @@ import {
   ChevronRight,
   ChevronDown,
   ClipboardCheck,
-  X,
   Users,
-  Scale,
   Building2,
   Check
 } from 'lucide-react';
@@ -74,7 +72,6 @@ export default function TeacherDashboard() {
     students,
     subjects,
     grades,
-    schedule,
     attendances,
     saveAttendance,
     saveAttendanceBatch,
@@ -97,6 +94,7 @@ export default function TeacherDashboard() {
 
   useEffect(() => {
     if (teacherSection && teacherSection !== activeTab) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setActiveTab(teacherSection);
     }
   }, [teacherSection, activeTab]);
@@ -111,7 +109,15 @@ export default function TeacherDashboard() {
     docenteId: teacherIdToFilter
   });
 
-  // Deep-linking directo desde notificaciones de apelación para el docente
+  // Modales y selección
+  const [showAttendanceModal, setShowAttendanceModal] = useState(false);
+  const [showNewTaskModal, setShowNewTaskModal] = useState(false);
+  const [gradingTaskId, setGradingTaskId] = useState(null);
+  const [highlightedStudentId, setHighlightedStudentId] = useState(null);
+  const [selectedGradeId, setSelectedGradeId] = useState(null);
+  const [selectedSubjectId, setSelectedSubjectId] = useState(null);
+
+  // Deep-linking directo desde notificaciones para el docente
   useEffect(() => {
     if (!activeDeepLink) return;
 
@@ -124,6 +130,7 @@ export default function TeacherDashboard() {
       );
 
       if (match) {
+        // eslint-disable-next-line react-hooks/set-state-in-effect
         setSelectedAppeal(match);
       } else {
         setSelectedAppeal({
@@ -135,13 +142,25 @@ export default function TeacherDashboard() {
         });
       }
       clearDeepLink();
+    } else if (
+      activeDeepLink.tipo === 'LECTURA_CONFIRMADA' ||
+      activeDeepLink.tipo === 'NOTA' ||
+      activeDeepLink.tipo === 'CALIFICACION' ||
+      activeDeepLink.tipo === 'TAREA' ||
+      activeDeepLink.taskId
+    ) {
+      const targetTask = tasks.find(t => t.id === activeDeepLink.taskId);
+      if (targetTask) {
+        if (targetTask.gradeId) setSelectedGradeId(targetTask.gradeId);
+        if (targetTask.subjectId) setSelectedSubjectId(targetTask.subjectId);
+        setActiveTab('classes');
+        if (setTeacherSection) setTeacherSection('classes');
+        setGradingTaskId(targetTask.id);
+        setHighlightedStudentId(activeDeepLink.studentId || null);
+      }
+      clearDeepLink();
     }
-  }, [activeDeepLink, appeals, clearDeepLink]);
-
-  // Modales
-  const [showAttendanceModal, setShowAttendanceModal] = useState(false);
-  const [showNewTaskModal, setShowNewTaskModal] = useState(false);
-  const [gradingTaskId, setGradingTaskId] = useState(null);
+  }, [activeDeepLink, appeals, tasks, clearDeepLink, setTeacherSection]);
 
   // Selector desplegable de materias en la cabecera activa
   const [subjectDropdownOpen, setSubjectDropdownOpen] = useState(false);
@@ -166,18 +185,6 @@ export default function TeacherDashboard() {
       document.removeEventListener('keydown', handleKeyDown);
     };
   }, [subjectDropdownOpen]);
-
-  // Contador de apelaciones pendientes para el badge
-  const pendingAppealsCount = useMemo(() => {
-    return (appeals || []).filter(a => {
-      const status = a.estado || a.status;
-      if (status !== APPEAL_STATUS.EN_REVISION) return false;
-      if (activeTeacherId && a.teacher_id && String(a.teacher_id) !== String(activeTeacherId)) {
-        return false;
-      }
-      return true;
-    }).length;
-  }, [appeals, activeTeacherId]);
 
   // Resolver estudiante y tarea asociados a la apelación seleccionada
   const appealStudent = useMemo(() => {
@@ -228,19 +235,16 @@ export default function TeacherDashboard() {
     });
   }, [teacherClasses]);
 
-  const [selectedGradeId, setSelectedGradeId] = useState(null);
-  const [selectedSubjectId, setSelectedSubjectId] = useState(null);
-
   // Sincronización al cambiar docente activo: reajusta estado y cierra modales
-  const [prevTeacherId, setPrevTeacherId] = useState(activeTeacherId);
-  if (activeTeacherId !== prevTeacherId) {
-    setPrevTeacherId(activeTeacherId);
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setSelectedGradeId(null);
     setSelectedSubjectId(null);
     setGradingTaskId(null);
+    setHighlightedStudentId(null);
     setShowAttendanceModal(false);
     setShowNewTaskModal(false);
-  }
+  }, [activeTeacherId]);
 
   // Día actual para resaltar en horario semanal
   const todayName = useMemo(() => dayNamesSpanish[new Date().getDay()] || 'Lunes', []);
@@ -303,13 +307,13 @@ export default function TeacherDashboard() {
   const courseStudents = useMemo(() => {
     if (!currentGradingTask) return [];
     return students.filter(s => s.gradeId === currentGradingTask.gradeId);
-  }, [students, currentGradingTask?.gradeId]);
+  }, [students, currentGradingTask]);
 
   // Alumnos de la clase actualmente seleccionada
   const currentClassStudents = useMemo(() => {
     if (!currentClass) return [];
     return students.filter(s => s.gradeId === currentClass.gradeId);
-  }, [students, currentClass?.gradeId]);
+  }, [students, currentClass]);
 
   // Manejo de crear tarea: permanece en la vista general del curso/materia sin abrir automáticamente el modal de calificación
   const handleCreateTask = async (taskPayload) => {
@@ -661,7 +665,6 @@ export default function TeacherDashboard() {
                     const statusBadgeClass = isGraded
                       ? 'bg-emerald-50 text-emerald-800 border-emerald-200/80'
                       : 'bg-amber-50 text-amber-800 border-amber-200/80';
-                    const actionLabel = isGraded ? 'Ver calificaciones' : 'Calificar alumnos';
 
                     return (
                       <div
@@ -751,9 +754,13 @@ export default function TeacherDashboard() {
       {/* ============================================================ */}
       <TeacherGradingModal
         isOpen={Boolean(gradingTaskId && currentGradingTask)}
-        onClose={() => setGradingTaskId(null)}
+        onClose={() => {
+          setGradingTaskId(null);
+          setHighlightedStudentId(null);
+        }}
         task={currentGradingTask}
         courseStudents={courseStudents}
+        highlightedStudentId={highlightedStudentId}
         onSaveBatch={saveGradesBatch}
         onUpdateStudentGrade={updateStudentGrade}
         onNotifyGuardian={notifyGuardian}

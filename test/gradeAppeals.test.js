@@ -1,19 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 import {
   APPEAL_STATUS,
   normalizeAppealRow,
-  APPEALS_STORAGE_KEY,
   loadLocalAppeals,
   saveLocalAppeals,
   isValidUUID,
   toUUIDOrNull,
-  persistAppealToSupabase
+  persistAppealToSupabase,
+  mergeAppeals
 } from '../src/utils/appealsStorage.js';
 import {
   inferNotificationType,
-  mapNotification,
   createTaskLookups,
   mapTask
 } from '../src/context/appDataMappers.js';
@@ -317,4 +321,58 @@ test('gradeAppeals: an existing appeal in any state (including CALIFICADA) marks
     studentGrade.appeal || appealsResolved.some(a => a.assignment_id === rawTask.id && a.student_id === 'student-A')
   );
   assert.equal(hasExistingAppeal, true);
+});
+
+test('gradeAppeals: mergeAppeals deduplicates synthetic local appeal-... IDs when remote UUID appeal arrives for same taskId:studentId', () => {
+  const localAppeals = [
+    normalizeAppealRow({
+      id: 'appeal-1730000000000-ab12',
+      taskId: 'task-100',
+      studentId: 'student-A',
+      motivo_acudiente: 'Motivo inicial optimista',
+      estado: APPEAL_STATUS.EN_REVISION
+    }),
+    normalizeAppealRow({
+      id: 'appeal-1730000000001-cd34',
+      taskId: 'task-200',
+      studentId: 'student-B',
+      motivo_acudiente: 'Apelación local aún no sincronizada',
+      estado: APPEAL_STATUS.EN_REVISION
+    })
+  ];
+
+  const remoteAppeals = [
+    normalizeAppealRow({
+      id: '88888888-4444-4444-8888-111111111111',
+      assignment_id: 'task-100',
+      student_id: 'student-A',
+      motivo_acudiente: 'Motivo inicial optimista',
+      estado: APPEAL_STATUS.REVISION_ACEPTADA,
+      respuesta_docente: 'Se acepta la revisión.'
+    })
+  ];
+
+  const merged = mergeAppeals(localAppeals, remoteAppeals);
+  assert.equal(merged.length, 2, 'Should deduplicate task-100:student-A while preserving unsynced task-200:student-B');
+  const resolved = merged.find(a => a.taskId === 'task-100');
+  assert.equal(resolved.id, '88888888-4444-4444-8888-111111111111');
+  assert.equal(resolved.estado, APPEAL_STATUS.REVISION_ACEPTADA);
+});
+
+test('GuardianAppealResolutionModal: uses clean white standard header without green top gradient', () => {
+  const modalPath = path.resolve(__dirname, '../src/components/guardian/GuardianAppealResolutionModal.jsx');
+  const content = fs.readFileSync(modalPath, 'utf-8');
+
+  assert.equal(content.includes('from-emerald-600'), false, 'Should not have green top header gradient');
+  assert.equal(content.includes('to-teal-700'), false, 'Should not have teal top header gradient');
+  assert.equal(content.includes('p-5 bg-white border-b border-gray-100'), true, 'Should use clean white header matching other modals');
+});
+
+test('GuardianDashboard: replaces confetti with Swal confirmation prompt and Aceptó la nota message', () => {
+  const dashboardPath = path.resolve(__dirname, '../src/components/guardian/GuardianDashboard.jsx');
+  const content = fs.readFileSync(dashboardPath, 'utf-8');
+
+  assert.equal(content.includes('canvas-confetti'), false, 'Should not import or use canvas-confetti');
+  assert.equal(content.includes('¿Confirmar calificación?'), true, 'Should prompt confirmation before accepting grade');
+  assert.equal(content.includes('Aceptó la nota'), true, 'Should display Aceptó la nota message upon confirmation');
 });

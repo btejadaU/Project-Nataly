@@ -178,27 +178,43 @@ export function saveLocalMasterSchedule(blocks) {
   }
 }
 
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function scheduleSlotKey(block) {
+  return `${block.curso_id}:${block.day_of_week}:${block.hora_inicio}`;
+}
+
 /**
- * Fusiona bloques remotos (Supabase) con bloques locales asegurando unicidad por ID
- * y consistencia en el Master Schedule.
+ * Fusiona bloques remotos (Supabase) con bloques locales.
+ *
+ * Supabase es la fuente de verdad: todo bloque remoto se conserva y prevalece.
+ * De los bloques locales solo se conservan los que aún no se han sincronizado
+ * (ID no-UUID, p. ej. `sched-...`) y que no ocupan la misma franja
+ * (curso + día + hora de inicio) que un bloque remoto. Los bloques locales con
+ * UUID que ya no existen en Supabase fueron eliminados remotamente y se descartan,
+ * evitando que "resuciten" desde localStorage.
  */
 export function mergeMasterSchedule(remoteBlocks = [], localBlocks = [], courseLookup = null) {
   const mergedMap = new Map();
+  const occupiedSlots = new Set();
 
-  // 1. Cargar locales primero
-  for (const block of localBlocks || []) {
-    const normalized = normalizeScheduleBlock(block, courseLookup);
-    if (normalized?.id) {
-      mergedMap.set(normalized.id, normalized);
-    }
-  }
-
-  // 2. Sobreponer remotos (Supabase es prioritario cuando hay respuesta)
+  // 1. Remotos primero (fuente de verdad)
   for (const block of remoteBlocks || []) {
     const normalized = normalizeScheduleBlock(block, courseLookup);
     if (normalized?.id) {
       mergedMap.set(normalized.id, normalized);
+      occupiedSlots.add(scheduleSlotKey(normalized));
     }
+  }
+
+  // 2. Locales pendientes de sincronizar que no colisionan con remotos
+  for (const block of localBlocks || []) {
+    const normalized = normalizeScheduleBlock(block, courseLookup);
+    if (!normalized?.id || mergedMap.has(normalized.id)) continue;
+    if (UUID_PATTERN.test(normalized.id)) continue;
+    if (occupiedSlots.has(scheduleSlotKey(normalized))) continue;
+    mergedMap.set(normalized.id, normalized);
+    occupiedSlots.add(scheduleSlotKey(normalized));
   }
 
   return Array.from(mergedMap.values());

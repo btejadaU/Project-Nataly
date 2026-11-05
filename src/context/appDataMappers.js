@@ -21,7 +21,8 @@ export function mapCourse(course) {
     gradeNum: gradeNumberByName[gradeLabel] || (course.grados?.numeric_level ? String(course.grados.numeric_level) : gradeLabel),
     section: course.section,
     gradeName: courseName,
-    gradoId: course.grado_id
+    gradoId: course.grado_id,
+    scheduleConfig: course.schedule_config || null
   };
 }
 
@@ -65,6 +66,14 @@ export function inferNotificationType(notification) {
   ) {
     return 'TAREA';
   }
+  if (
+    title.includes('lectura confirmada') ||
+    title.includes('firma confirmada') ||
+    title.includes('confirmó la lectura') ||
+    message.includes('confirmó la lectura')
+  ) {
+    return 'LECTURA_CONFIRMADA';
+  }
   return 'NOTA';
 }
 
@@ -73,7 +82,6 @@ export function mapGradeRow(item, appeal = null) {
     score: item.score,
     letterGrade: item.letter_grade || null,
     teacherNote: item.teacher_note || '',
-    aiMessage: item.ai_message || '',
     isNotified: Boolean(item.is_notified),
     notifiedAt: item.notified_at,
     isRead: Boolean(item.is_read),
@@ -133,7 +141,9 @@ export function buildAlertsList({ rawNotifications = [], tasks = [], students = 
 
     const compositeKey = refId && studentId
       ? `${studentId}:${tipo}:${refId}:${timeBucket}`
-      : `${studentId}:${normalizedTitle}:${timeBucket}`;
+      : tipo === 'INASISTENCIA' && studentId
+        ? `${studentId}:INASISTENCIA:${timeBucket}`
+        : `${studentId}:${normalizedTitle}:${timeBucket}`;
 
     if (seenCompositeKeys.has(compositeKey)) {
       continue;
@@ -329,10 +339,14 @@ export function buildAppData(raw, options = {}) {
   }
 
   const studentsByCourse = countBy(studentRows, student => student.class_group_id);
-  const grades = courseRows.map(course => ({ ...mapCourse(course), totalStudents: studentsByCourse.get(course.id) || 0 }));
+  const grades = courseRows.map(course => ({
+    ...mapCourse(course),
+    director: (course.director_id && profilesById.get(course.director_id)?.full_name) || 'Sin asignar',
+    totalStudents: studentsByCourse.get(course.id) || 0
+  }));
   const gradesById = indexBy(grades);
 
-  const subjects = (raw.asignaturas || []).map(subject => ({ id: subject.id, name: subject.name, shortName: subject.short_name, icon: subject.icon, color: subject.color, teacher: '' }));
+  const subjects = (raw.asignaturas || []).map(subject => ({ id: subject.id, name: subject.name, icon: subject.icon, color: subject.color, teacher: '' }));
   const subjectsById = indexBy(subjects);
 
   const teacherSubjectRows = raw.profesorMaterias || raw.profesor_materias || [];
@@ -471,9 +485,7 @@ export function buildAppData(raw, options = {}) {
     grades,
     subjects,
     teachers,
-    guardians: profileRows.filter(item => item.role === 'guardian').length > 0
-      ? profileRows.filter(item => item.role === 'guardian')
-      : Object.values(cachedProfiles).filter(Boolean),
+    guardians: profileRows.filter(item => item.role === 'guardian'),
     students,
     schedule,
     rawHorarios: normalizedRawHorarios,

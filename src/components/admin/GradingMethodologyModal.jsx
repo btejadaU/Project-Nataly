@@ -12,7 +12,7 @@ import {
   Check
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
-import Swal from 'sweetalert2';
+import Swal from '../../utils/swal';
 
 const METHODOLOGIES = [
   {
@@ -73,19 +73,18 @@ export default function GradingMethodologyModal({ isOpen, onClose }) {
   );
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
-  const [prevSyncState, setPrevSyncState] = useState({ isOpen, gradingSettings });
 
   // Sincronizar estado cuando el modal se abre o cambia la configuración
-  if (prevSyncState.isOpen !== isOpen || prevSyncState.gradingSettings !== gradingSettings) {
-    setPrevSyncState({ isOpen, gradingSettings });
+  useEffect(() => {
     if (isOpen) {
       const currentFormat = gradingSettings?.format || 'one_five';
       const currentPassing = gradingSettings?.passingValue ?? (currentFormat === 'zero_hundred' ? 60 : 3.0);
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setSelectedFormat(currentFormat);
       setPassingValue(currentPassing);
       setErrorMessage('');
     }
-  }
+  }, [isOpen, gradingSettings]);
 
   // Manejo de tecla Escape
   useEffect(() => {

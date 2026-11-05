@@ -20,13 +20,26 @@ Deno.serve(async request => {
     if (!adminProfile) throw new Error('Solo un administrador puede crear usuarios.');
 
     const { fullName, email, documentNumber, phone, role } = await request.json();
-    if (!fullName || !email || !['teacher', 'guardian'].includes(role)) throw new Error('Datos de usuario incompletos.');
+    const cleanDoc = typeof documentNumber === 'string' ? documentNumber.trim() : '';
+    if (!fullName || !email || !cleanDoc || cleanDoc.length < 6 || !['teacher', 'guardian'].includes(role)) {
+      throw new Error('Datos de usuario incompletos. El documento debe tener al menos 6 dígitos.');
+    }
 
-    const { data: created, error: createError } = await adminClient.auth.admin.createUser({ email, email_confirm: false, user_metadata: { full_name: fullName } });
+    const { data: created, error: createError } = await adminClient.auth.admin.createUser({
+      email: email.trim().toLowerCase(),
+      password: cleanDoc,
+      email_confirm: true,
+      user_metadata: { full_name: fullName.trim() }
+    });
     if (createError) throw createError;
 
+    await adminClient
+      .from('perfiles')
+      .update({ must_change_password: true })
+      .eq('id', created.user.id);
+
     const roleTable = role === 'teacher' ? 'perfiles_profesores' : 'perfiles_acudientes';
-    const { error: roleError } = await adminClient.from(roleTable).insert({ id: created.user.id, document_number: documentNumber || null, phone: phone || null });
+    const { error: roleError } = await adminClient.from(roleTable).insert({ id: created.user.id, document_number: cleanDoc, phone: phone || null });
     if (roleError) {
       await adminClient.auth.admin.deleteUser(created.user.id);
       throw roleError;

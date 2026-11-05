@@ -7,13 +7,17 @@ import {
   AlertCircle,
   BookOpen,
   User,
-  MessageSquare,
-  Award,
-  ChevronDown,
-  ChevronUp
+  MessageSquare
 } from 'lucide-react';
 import GradeAppealBadge from '../common/GradeAppealBadge';
 import { APPEAL_STATUS } from '../../utils/appealsStorage';
+import { useApp } from '../../context/AppContext';
+import {
+  formatInstitutionalGrade,
+  isPassingInstitutionalGrade,
+  getInstitutionalScaleLabel
+} from '../../utils/gradeMask';
+import { useScrollLock } from '../../utils/useScrollLock';
 
 const DEFAULT_REJECT_MESSAGE =
   'Tras la revisión de la solicitud, la calificación se mantiene ya que refleja fielmente los criterios y el desempeño demostrado en la actividad.';
@@ -26,6 +30,8 @@ export default function TeacherAppealModal({
   task,
   onResolve
 }) {
+  useScrollLock(isOpen);
+  const { gradingSettings } = useApp();
   const [showRejectPanel, setShowRejectPanel] = useState(false);
   const [rejectObservation, setRejectObservation] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -33,6 +39,7 @@ export default function TeacherAppealModal({
 
   useEffect(() => {
     if (isOpen) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setShowRejectPanel(false);
       setRejectObservation('');
       setIsSubmitting(false);
@@ -47,12 +54,9 @@ export default function TeacherAppealModal({
       if (e.key === 'Escape') onClose();
     };
 
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
     window.addEventListener('keydown', handleKeyDown);
 
     return () => {
-      document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', handleKeyDown);
     };
   }, [isOpen, onClose]);
@@ -68,7 +72,10 @@ export default function TeacherAppealModal({
   const subjectName = task?.subjectName || appeal.subjectName || 'Materia';
   const gradeName = student?.gradeName || task?.gradeName || appeal.gradeName || 'Curso';
 
-  const scoreValue = task?.studentGrades?.[student?.id]?.score ?? appeal.score ?? '—';
+  const scoreValue = task?.studentGrades?.[student?.id]?.score ?? appeal.score ?? null;
+  const letterGradeValue = task?.studentGrades?.[student?.id]?.letterGrade ?? appeal.letterGrade ?? null;
+  const formattedScore = formatInstitutionalGrade(scoreValue, gradingSettings, letterGradeValue);
+  const isPassing = isPassingInstitutionalGrade(scoreValue, gradingSettings, letterGradeValue);
 
   const handleAccept = async () => {
     setIsSubmitting(true);
@@ -180,10 +187,12 @@ export default function TeacherAppealModal({
 
             <div className="bg-white p-3.5 rounded-2xl border border-purple-100 shadow-2xs flex flex-col justify-center items-center text-center">
               <span className="text-[10px] font-bold uppercase text-slate-400">Nota Actual</span>
-              <span className={`text-2xl font-black ${Number(scoreValue) < 3 ? 'text-rose-700' : 'text-emerald-700'}`}>
-                {scoreValue !== '—' ? Number(scoreValue).toFixed(1) : '—'}
+              <span className={`text-2xl font-black ${formattedScore !== '—' && !isPassing ? 'text-rose-700' : 'text-emerald-700'}`}>
+                {formattedScore}
               </span>
-              <span className="text-[10px] text-slate-400">sobre 5.0</span>
+              <span className="text-[10px] text-slate-400">
+                {getInstitutionalScaleLabel(gradingSettings, 'sobre')}
+              </span>
             </div>
           </div>
         </div>

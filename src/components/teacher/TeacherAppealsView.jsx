@@ -2,21 +2,22 @@ import React, { useState, useMemo } from 'react';
 import {
   Scale,
   Search,
-  Filter,
   CheckCircle2,
   Clock,
   XCircle,
   BookOpen,
   ArrowLeft,
-  User,
   Calendar,
-  AlertCircle,
   Eye,
   SlidersHorizontal
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import GradeAppealBadge from '../common/GradeAppealBadge';
 import { APPEAL_STATUS } from '../../utils/appealsStorage';
+import {
+  formatInstitutionalGrade,
+  isPassingInstitutionalGrade
+} from '../../utils/gradeMask';
 
 export default function TeacherAppealsView({
   appeals = [],
@@ -29,7 +30,7 @@ export default function TeacherAppealsView({
   onOpenAppealModal,
   onBackToClasses
 }) {
-  const { teacherClassesMap } = useApp();
+  const { teacherClassesMap, gradingSettings } = useApp();
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCourseId, setSelectedCourseId] = useState('ALL');
   const [selectedSubjectId, setSelectedSubjectId] = useState('ALL');
@@ -66,6 +67,7 @@ export default function TeacherAppealsView({
         const course = gradeMap.get(appeal.class_group_id || appeal.gradeId || student?.gradeId || task?.gradeId);
 
         const score = task?.studentGrades?.[student?.id]?.score ?? appeal.score ?? null;
+        const letterGrade = task?.studentGrades?.[student?.id]?.letterGrade ?? appeal.letterGrade ?? null;
 
         return {
           ...appeal,
@@ -78,6 +80,7 @@ export default function TeacherAppealsView({
           subjectId: subject?.id || task?.subjectId,
           taskTitle: task?.title || 'Actividad',
           score,
+          letterGrade,
           rawStudent: student,
           rawTask: task
         };
@@ -424,12 +427,15 @@ export default function TeacherAppealsView({
                         Calificación
                       </span>
                       <strong
-                        className={`text-xl font-black ${appeal.score !== null && appeal.score !== undefined && Number(appeal.score) < 3
+                        className={`text-xl font-black ${
+                          appeal.score !== null &&
+                          appeal.score !== undefined &&
+                          !isPassingInstitutionalGrade(appeal.score, gradingSettings, appeal.letterGrade)
                             ? 'text-rose-700'
                             : 'text-emerald-700'
-                          }`}
+                        }`}
                       >
-                        {appeal.score !== null && appeal.score !== undefined ? Number(appeal.score).toFixed(1) : '—'}
+                        {formatInstitutionalGrade(appeal.score, gradingSettings, appeal.letterGrade)}
                       </strong>
                     </div>
 

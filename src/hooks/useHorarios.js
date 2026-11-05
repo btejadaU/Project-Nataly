@@ -6,6 +6,8 @@ import {
   loadLocalMasterSchedule
 } from '../services/masterScheduleService';
 
+const EMPTY_ARRAY = [];
+
 /**
  * Hook unificado y reactivo para consultar y sincronizar horarios.
  * 
@@ -16,19 +18,19 @@ import {
  */
 export function useHorarios({ cursoId = null, docenteId = null, includeSaturday = false } = {}) {
   const appContext = useApp();
-  const rawHorarios = appContext?.rawHorarios || [];
-  const grades = appContext?.grades || [];
-  const subjects = appContext?.subjects || [];
-  const teachers = appContext?.teachers || [];
+  const rawHorarios = appContext?.rawHorarios || EMPTY_ARRAY;
+  const grades = appContext?.grades || EMPTY_ARRAY;
+  const subjects = appContext?.subjects || EMPTY_ARRAY;
+  const teachers = appContext?.teachers || EMPTY_ARRAY;
   const saveScheduleBlock = appContext?.saveScheduleBlock;
   const deleteScheduleBlock = appContext?.deleteScheduleBlock;
 
   // Escuchar eventos en caso de actualización local entre componentes
-  const [localVersion, setLocalVersion] = useState(0);
+  const [localFallbackBlocks, setLocalFallbackBlocks] = useState(() => loadLocalMasterSchedule());
 
   useEffect(() => {
     const handleScheduleChanged = () => {
-      setLocalVersion(v => v + 1);
+      setLocalFallbackBlocks(loadLocalMasterSchedule());
     };
 
     window.addEventListener('nataly_master_schedule_changed', handleScheduleChanged);
@@ -38,12 +40,7 @@ export function useHorarios({ cursoId = null, docenteId = null, includeSaturday 
   }, []);
 
   // La fuente de verdad principal es el estado centralizado en AppContext, con fallback local
-  const masterBlocks = useMemo(() => {
-    if (rawHorarios && rawHorarios.length > 0) {
-      return rawHorarios;
-    }
-    return loadLocalMasterSchedule();
-  }, [rawHorarios, localVersion]);
+  const masterBlocks = rawHorarios.length > 0 ? rawHorarios : localFallbackBlocks;
 
   // Filtrado reactivo estricto según rol y parámetros
   const filteredBlocks = useMemo(() => {

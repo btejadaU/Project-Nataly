@@ -98,6 +98,7 @@ export default function AttendanceCalendarModal({
   // Sincronizar fecha inicial al abrir desde deep-link y limpiar vistas secundarias
   useEffect(() => {
     if (isOpen) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setActiveDetailView(null);
       if (initialDate) {
         const d = new Date(initialDate);

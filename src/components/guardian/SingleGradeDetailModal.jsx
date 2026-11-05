@@ -4,6 +4,11 @@ import { X, BookOpen, Award, CheckCircle2, MessageSquare, AlertCircle, Calendar,
 import { useApp } from '../../context/AppContext';
 import GradeAppealBadge from '../common/GradeAppealBadge';
 import { APPEAL_STATUS } from '../../utils/appealsStorage';
+import {
+  formatInstitutionalGrade,
+  isPassingInstitutionalGrade,
+  getInstitutionalScaleLabel
+} from '../../utils/gradeMask';
 import { useScrollLock } from '../../utils/useScrollLock';
 
 export default function SingleGradeDetailModal({
@@ -13,24 +18,27 @@ export default function SingleGradeDetailModal({
   student,
   onDisputeGrade,
   onConfirmSignature,
-  onViewAllGrades
+  onConfirmReading,
+  onViewAllGrades,
+  onOpenAllGrades
 }) {
-  useScrollLock(isOpen);
+  const modalOpen = isOpen ?? Boolean(task);
+  const handleConfirm = onConfirmSignature || onConfirmReading;
+  const handleViewAll = onViewAllGrades || onOpenAllGrades;
+  useScrollLock(modalOpen);
 
   const { gradingSettings, appeals } = useApp();
-  const passingScore = Number(gradingSettings?.passingValue ?? (gradingSettings?.format === 'zero_hundred' ? 60 : 3.0));
-  const maxScoreLabel = gradingSettings?.format === 'zero_hundred' ? '100' : '5.0';
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!modalOpen) return;
     const handleKeyDown = (e) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose]);
+  }, [modalOpen, onClose]);
 
-  if (!isOpen || !task) return null;
+  if (!modalOpen || !task) return null;
 
   const studentGrade = task.studentGrade || (student?.id && task.studentGrades?.[student.id]) || null;
   const score = studentGrade?.score;
@@ -107,15 +115,15 @@ export default function SingleGradeDetailModal({
                   <span className="text-[10px] uppercase font-bold text-slate-400 block">Puntaje</span>
                   <strong
                     className={`text-2xl sm:text-3xl font-black px-2.5 py-1 rounded-xl inline-block ${
-                      score < passingScore
+                      !isPassingInstitutionalGrade(score, gradingSettings, studentGrade?.letterGrade)
                         ? 'text-rose-700 bg-rose-50 border border-rose-200'
                         : 'text-emerald-700 bg-emerald-50 border border-emerald-200'
                     }`}
                   >
-                    {gradingSettings?.format === 'zero_hundred' ? Math.round(score) : score.toFixed(1)}
+                    {formatInstitutionalGrade(score, gradingSettings, studentGrade?.letterGrade)}
                   </strong>
                   <span className="text-[10px] text-slate-500 font-semibold block mt-0.5">
-                    sobre {maxScoreLabel}
+                    {getInstitutionalScaleLabel(gradingSettings, 'sobre')}
                   </span>
                 </div>
               )}
@@ -182,12 +190,12 @@ export default function SingleGradeDetailModal({
         {/* Acciones contextuales */}
         <div className="p-4 bg-slate-50 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 shrink-0">
           <div>
-            {onViewAllGrades && (
+            {handleViewAll && (
               <button
                 type="button"
                 onClick={() => {
                   onClose();
-                  onViewAllGrades();
+                  handleViewAll();
                 }}
                 className="text-xs font-bold text-purple-700 hover:text-purple-900 flex items-center gap-1.5 cursor-pointer"
               >
@@ -212,12 +220,14 @@ export default function SingleGradeDetailModal({
               </button>
             )}
 
-            {!isRead && onConfirmSignature && (
+            {!isRead && handleConfirm && (
               <button
                 type="button"
-                onClick={() => {
-                  onConfirmSignature(task.id);
-                  onClose();
+                onClick={async () => {
+                  const confirmed = await handleConfirm(task.id);
+                  if (confirmed !== false) {
+                    onClose();
+                  }
                 }}
                 className="py-2 px-4 rounded-xl bg-linear-to-r from-purple-600 to-indigo-600 text-white font-bold text-xs shadow-md hover:from-purple-700 hover:to-indigo-700 flex items-center gap-1.5 cursor-pointer transition-all"
               >

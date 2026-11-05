@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { X, Calendar, BookOpen, User, Clock, FileText, CheckCircle2, AlertCircle } from 'lucide-react';
+import { X, BookOpen, User, Clock, FileText, CheckCircle2, AlertCircle } from 'lucide-react';
 import { useScrollLock } from '../../utils/useScrollLock';
 
 export default function TaskDetailModal({ task, student, onClose }) {

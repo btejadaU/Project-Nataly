@@ -3,7 +3,7 @@ import { useApp } from '../context/AppContext';
 import { ShieldCheck, Menu, HeartHandshake, GraduationCap } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import UserProfileSettingsModal from './profile/UserProfileSettingsModal';
-import { useScrollLock } from '../utils/useScrollLock';
+import { useScrollLock, activateGhostEventShield, isGhostEventShieldActive } from '../utils/useScrollLock';
 import HeaderNotificationsDropdown, { HeaderNotificationsButton } from './header/HeaderNotificationsDropdown';
 import HeaderProfileDropdown, { HeaderProfileButton } from './header/HeaderProfileDropdown';
 
@@ -30,8 +30,6 @@ export default function Header({ onMenuClick }) {
 
   const alertsRef = useRef(null);
   const profileRef = useRef(null);
-  const isDismissingRef = useRef(false);
-  const dismissTimerRef = useRef(null);
 
   // Coordinación (admin) no utiliza notificaciones dentro de la app
   const notificationsEnabled = currentRole === 'teacher' || currentRole === 'guardian';
@@ -52,43 +50,11 @@ export default function Header({ onMenuClick }) {
     }
 
     // Activar escudo global durante 400ms para interceptar y aniquilar cualquier ghost-click en móvil
-    isDismissingRef.current = true;
-    if (dismissTimerRef.current) {
-      clearTimeout(dismissTimerRef.current);
-    }
-    dismissTimerRef.current = setTimeout(() => {
-      isDismissingRef.current = false;
-    }, 400);
+    activateGhostEventShield(400);
 
     setShowAlertsDropdown(false);
     setShowProfileDropdown(false);
   };
-
-  // Escudo global permanente en fase de captura para devorar clics fantasma que el SO móvil despacha tras touchend
-  useEffect(() => {
-    const killGhostEvents = (e) => {
-      if (isDismissingRef.current) {
-        e.stopPropagation();
-        e.stopImmediatePropagation();
-        if (e.cancelable && typeof e.preventDefault === 'function') {
-          e.preventDefault();
-        }
-      }
-    };
-
-    window.addEventListener('click', killGhostEvents, true);
-    window.addEventListener('pointerup', killGhostEvents, true);
-    window.addEventListener('touchend', killGhostEvents, true);
-
-    return () => {
-      window.removeEventListener('click', killGhostEvents, true);
-      window.removeEventListener('pointerup', killGhostEvents, true);
-      window.removeEventListener('touchend', killGhostEvents, true);
-      if (dismissTimerRef.current) {
-        clearTimeout(dismissTimerRef.current);
-      }
-    };
-  }, []);
 
   // Bloquear el scroll del fondo mientras esté visible un menú flotante o dropdown
   useScrollLock(isAnyDropdownOpen);
@@ -98,7 +64,7 @@ export default function Header({ onMenuClick }) {
     if (!isAnyDropdownOpen) return;
 
     function handleClickOutside(event) {
-      if (isDismissingRef.current) return;
+      if (isGhostEventShieldActive()) return;
       if (alertsRef.current && !alertsRef.current.contains(event.target)) {
         setShowAlertsDropdown(false);
       }

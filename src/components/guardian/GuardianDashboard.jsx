@@ -1,17 +1,14 @@
 import React, { useMemo, useState, useEffect } from 'react';
-import confetti from 'canvas-confetti';
-import Swal from 'sweetalert2';
+import Swal from '../../utils/swal';
 import {
   BookOpen,
   CheckCircle2,
   FileCheck,
   Calendar,
-  AlertTriangle,
   AlertCircle,
   Clock,
   ArrowLeft,
-  ChevronRight,
-  HelpCircle
+  ChevronRight
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { pluralize } from '../../utils/formatters';
@@ -23,6 +20,11 @@ import GradeAppealBadge from '../common/GradeAppealBadge';
 import GuardianAppealModal from './GuardianAppealModal';
 import GuardianAppealResolutionModal from './GuardianAppealResolutionModal';
 import { APPEAL_STATUS } from '../../utils/appealsStorage';
+import {
+  formatInstitutionalGrade,
+  isPassingInstitutionalGrade,
+  getInstitutionalScaleLabel
+} from '../../utils/gradeMask';
 import useHorarios from '../../hooks/useHorarios';
 
 const hasScore = score => score !== null && score !== undefined;
@@ -47,13 +49,11 @@ export default function GuardianDashboard() {
   const {
     subjects,
     tasks,
-    schedule,
     attendances,
     activeStudent,
     guardianSection,
     setGuardianSection,
     confirmReadNotification,
-    disputeGrade,
     submitGradeAppeal,
     appeals,
     activeDeepLink,
@@ -101,10 +101,14 @@ export default function GuardianDashboard() {
   }, [subjects, studentTasks]);
 
   // El promedio general pondera cada materia por igual y excluye materias sin nota.
-  const averageScore = useMemo(() => {
+  const averageNumeric = useMemo(() => {
     const graded = subjectSummaries.filter(subject => subject.average !== null);
-    return graded.length ? (graded.reduce((sum, subject) => sum + subject.average, 0) / graded.length).toFixed(1) : '—';
+    return graded.length ? graded.reduce((sum, subject) => sum + subject.average, 0) / graded.length : null;
   }, [subjectSummaries]);
+
+  const averageScore = useMemo(() => {
+    return averageNumeric !== null ? formatInstitutionalGrade(averageNumeric, gradingSettings) : '—';
+  }, [averageNumeric, gradingSettings]);
 
   const studentAttendances = useMemo(() => {
     return attendances.filter(a => a.student_id === studentId);
@@ -154,13 +158,12 @@ export default function GuardianDashboard() {
   }, [attendanceStats.hasRecurrentTardies, attendanceStats.percentageNum]);
 
   const averageColor = useMemo(() => {
-    if (averageScore === '—') return 'text-slate-800';
-    const num = Number(averageScore);
+    if (averageNumeric === null) return 'text-slate-800';
     const attentionThreshold = gradingSettings?.format === 'zero_hundred' ? passingScore + 15 : passingScore + 0.8;
-    if (num < passingScore) return 'text-rose-600';
-    if (num < attentionThreshold) return 'text-amber-600';
+    if (averageNumeric < passingScore) return 'text-rose-600';
+    if (averageNumeric < attentionThreshold) return 'text-amber-600';
     return 'text-emerald-600';
-  }, [averageScore, passingScore, gradingSettings?.format]);
+  }, [averageNumeric, passingScore, gradingSettings?.format]);
 
   // Deep-linking inteligente desde notificaciones
   useEffect(() => {
@@ -169,6 +172,7 @@ export default function GuardianDashboard() {
     if (activeDeepLink.tipo === 'INASISTENCIA') {
       const alertDate = activeDeepLink.alert?.timestamp || activeDeepLink.alert?.created_at;
       if (alertDate) {
+        // eslint-disable-next-line react-hooks/set-state-in-effect
         setInitialAttendanceDate(new Date(alertDate));
       }
       setShowAttendanceCalendar(true);
@@ -218,8 +222,31 @@ export default function GuardianDashboard() {
   const pendingSignatures = studentTasks.filter(task => task.studentGrade?.isNotified && !task.studentGrade?.isRead);
 
   const handleConfirmSignature = async taskId => {
+    const result = await Swal.fire({
+      title: '¿Confirmar calificación?',
+      text: '¿Deseas confirmar la lectura y aceptar la nota asignada por el docente?',
+      icon: 'question',
+      showCancelButton: true,
+      confirmButtonText: 'Sí, aceptar nota',
+      cancelButtonText: 'Cancelar',
+      confirmButtonColor: '#7c3aed',
+      cancelButtonColor: '#94a3b8',
+      reverseButtons: true
+    });
+
+    if (!result.isConfirmed) return false;
+
     await confirmReadNotification(taskId, studentId);
-    confetti({ particleCount: 50, spread: 60, origin: { y: 0.7 }, colors: ['#A78BFA', '#DDD6FE', '#10B981', '#F472B6'] });
+
+    await Swal.fire({
+      icon: 'success',
+      title: 'Aceptó la nota',
+      text: 'Se ha registrado la confirmación de la calificación correctamente.',
+      confirmButtonColor: '#7c3aed',
+      timer: 2000
+    });
+
+    return true;
   };
 
   const handleDisputeGrade = task => {
@@ -228,11 +255,7 @@ export default function GuardianDashboard() {
 
   const handleSubmitAppeal = async ({ taskId, studentId, reason }) => {
     try {
-      if (submitGradeAppeal) {
-        await submitGradeAppeal({ taskId, studentId, reason });
-      } else {
-        await disputeGrade({ taskId, studentId, reason });
-      }
+      await submitGradeAppeal({ taskId, studentId, reason });
       Swal.fire({
         icon: 'success',
         title: '¡Solicitud enviada!',
@@ -372,8 +395,14 @@ export default function GuardianDashboard() {
                   </div>
                   <div className="flex flex-wrap sm:flex-col items-end sm:items-center gap-2.5 shrink-0">
                     {hasScore(grade.score) && (
-                      <strong className={`text-3xl font-black ${grade.score < passingScore ? 'text-rose-700' : 'text-emerald-700'}`}>
-                        {gradingSettings?.format === 'zero_hundred' ? Math.round(grade.score) : grade.score.toFixed(1)}
+                      <strong
+                        className={`text-3xl font-black ${
+                          isPassingInstitutionalGrade(grade.score, gradingSettings, grade.letterGrade)
+                            ? 'text-emerald-700'
+                            : 'text-rose-700'
+                        }`}
+                      >
+                        {formatInstitutionalGrade(grade.score, gradingSettings, grade.letterGrade)}
                       </strong>
                     )}
 
@@ -500,7 +529,7 @@ export default function GuardianDashboard() {
               {averageScore}
             </strong>
             <span className="text-xs sm:text-sm text-slate-600 font-medium">
-              sobre {gradingSettings?.format === 'zero_hundred' ? '100' : '5.0'}
+              {getInstitutionalScaleLabel(gradingSettings, 'sobre')}
             </span>
           </div>
 
@@ -564,12 +593,13 @@ export default function GuardianDashboard() {
 
       {/* MODAL DETALLE DE CALIFICACIÓN INDIVIDUAL (DEEP LINKING DESDE NOTIFICACIONES) */}
       <SingleGradeDetailModal
+        isOpen={Boolean(selectedGradeForDetail)}
         task={selectedGradeForDetail}
         student={activeStudent}
         onClose={() => setSelectedGradeForDetail(null)}
-        onConfirmReading={handleConfirmSignature}
+        onConfirmSignature={handleConfirmSignature}
         onDisputeGrade={handleDisputeGrade}
-        onOpenAllGrades={() => {
+        onViewAllGrades={() => {
           setSelectedGradeForDetail(null);
           setShowAllGradesModal(true);
         }}

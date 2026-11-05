@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import Swal from 'sweetalert2';
+import Swal from '../utils/swal';
 import { supabase } from '../lib/supabase';
 import { Filesystem, Directory } from '@capacitor/filesystem';
 import { FileOpener } from '@capacitor-community/file-opener';
@@ -410,11 +410,12 @@ export function useAppUpdate() {
       }
 
       try {
-        // Consulta a la tabla configuracion con .select('version_minima, url_actualizacion').single()
+        // Consulta a la tabla configuracion con .select('version_minima, url_actualizacion').maybeSingle()
         const { data, error } = await supabase
           .from('configuracion')
           .select('version_minima, url_actualizacion')
-          .single();
+          .eq('id', 1)
+          .maybeSingle();
 
         if (error) {
           console.warn('No se pudo verificar la versión en Supabase:', error.message);
@@ -460,7 +461,8 @@ export async function checkAppVersion() {
     const { data, error } = await supabase
       .from('configuracion')
       .select('version_minima, url_actualizacion')
-      .single();
+      .eq('id', 1)
+      .maybeSingle();
 
     if (error || !data) return;
 

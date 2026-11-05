@@ -66,6 +66,7 @@ begin
 end;
 $$;
 
+drop trigger if exists despues_de_registrar_asistencia on public.asistencias;
 drop trigger if exists despues_de_guardar_asistencia on public.asistencias;
 create trigger despues_de_guardar_asistencia
 after insert or update of status on public.asistencias
@@ -81,15 +82,17 @@ declare
   v_student_name text;
   v_task_title text;
   v_subject_name text;
+  v_format public.formato_calificacion;
+  v_score_label text;
   v_notification_title text;
   v_notification_message text;
 begin
-  -- Solo notificar si hay un puntaje válido y cambió o es nuevo
-  if new.score is null then
+  -- Solo notificar si hay un puntaje o letra válida y cambió o es nuevo
+  if new.score is null and new.letter_grade is null then
     return new;
   end if;
 
-  if (tg_op = 'UPDATE' and old.score is not distinct from new.score) then
+  if (tg_op = 'UPDATE' and old.score is not distinct from new.score and old.letter_grade is not distinct from new.letter_grade) then
     return new;
   end if;
 
@@ -104,10 +107,31 @@ begin
     return new;
   end if;
 
+  select format into v_format
+  from public.configuracion_calificaciones
+  where id = true;
+
+  if v_format = 'a_f' then
+    v_score_label := coalesce(
+      new.letter_grade,
+      case
+        when new.score >= 4.5 then 'A'
+        when new.score >= 3.5 then 'B'
+        when new.score >= 3.0 then 'C'
+        when new.score >= 2.0 then 'D'
+        else 'F'
+      end
+    );
+  elsif v_format = 'zero_hundred' then
+    v_score_label := coalesce(round(new.score)::text, new.letter_grade, '') || ' / 100';
+  else
+    v_score_label := coalesce(to_char(new.score, 'FM999999990.0'), new.letter_grade, '') || ' / 5.0';
+  end if;
+
   v_notification_title := 'Calificación Registrada: ' || coalesce(v_task_title, 'Actividad');
   v_notification_message := 'Se ha calificado la actividad "' || coalesce(v_task_title, 'Actividad') || '" en ' ||
     coalesce(v_subject_name, 'la materia') || ' para ' || split_part(v_student_name, ' ', 1) ||
-    '. Nota obtenida: ' || to_char(new.score, 'FM999999990.0') || ' / 5.0' ||
+    '. Nota obtenida: ' || v_score_label ||
     case when new.teacher_note is not null and trim(new.teacher_note) <> '' then '. Comentario: "' || new.teacher_note || '"' else '.' end;
 
   -- Prevenir duplicaciones inmediatas para la misma tarea y estudiante

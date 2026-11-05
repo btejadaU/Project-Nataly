@@ -1,9 +1,8 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import {
   X,
   CheckCircle2,
-  Clock,
   MessageSquare,
   Send,
   FileCheck,
@@ -12,11 +11,12 @@ import {
   Users,
   Lock
 } from 'lucide-react';
-import Swal from 'sweetalert2';
+import Swal from '../../utils/swal';
 import { useApp } from '../../context/AppContext';
 import GradeAppealBadge from '../common/GradeAppealBadge';
 import { APPEAL_STATUS } from '../../utils/appealsStorage';
-import { getCachedProfiles, KNOWN_GUARDIANS_FALLBACK } from '../../utils/profilesCache';
+import { formatOneFiveGrade } from '../../utils/gradeMask';
+import { useScrollLock } from '../../utils/useScrollLock';
 
 const LETTER_SCORE_MAP = {
   A: 5.0,
@@ -26,18 +26,17 @@ const LETTER_SCORE_MAP = {
   F: 1.0
 };
 
-import { formatOneFiveGrade } from '../../utils/gradeMask';
-export { formatOneFiveGrade };
-
 export default function TeacherGradingModal({
   isOpen,
   onClose,
   task,
   courseStudents = [],
+  highlightedStudentId = null,
   onSaveBatch,
   onUpdateStudentGrade,
   onNotifyGuardian
 }) {
+  useScrollLock(isOpen);
   const { gradingSettings, appeals, resolveGradeAppeal } = useApp();
   const format = gradingSettings?.format || 'one_five';
   const isLetterScale = format === 'a_f';
@@ -45,7 +44,6 @@ export default function TeacherGradingModal({
 
   const minNumeric = Number(gradingSettings?.min ?? 0);
   const maxNumeric = isZeroHundred ? 100 : 5.0;
-  const stepNumeric = isZeroHundred ? 1 : 0.1;
   const passingValue = Number(gradingSettings?.passingValue ?? (isZeroHundred ? 60 : 3.0));
 
   const [draftGrades, setDraftGrades] = useState({});
@@ -53,118 +51,99 @@ export default function TeacherGradingModal({
   const [isResending, setIsResending] = useState({});
   const [reSubmittedStudents, setReSubmittedStudents] = useState({});
   const [notificationSuccess, setNotificationSuccess] = useState({});
-  const cachedProfiles = useMemo(() => getCachedProfiles(), [isOpen]);
-
-  // Ref para controlar que la inicialización del borrador ocurra solo al abrir el modal o cambiar de tarea
   const initializedTaskIdRef = React.useRef(null);
+  const studentRowRefs = React.useRef({});
 
-  // Inicializar estado borrador cuando se abre la tarea
+  const buildInitialStudentDraft = useCallback((grade) => {
+    let initialScore = '';
+    if (grade?.letterGrade) {
+      initialScore = grade.letterGrade;
+    } else if (grade?.score !== null && grade?.score !== undefined && grade?.score !== '') {
+      if (isLetterScale) {
+        const num = parseFloat(grade.score);
+        if (!isNaN(num)) {
+          if (num >= 4.5) initialScore = 'A';
+          else if (num >= 3.5) initialScore = 'B';
+          else if (num >= 3.0) initialScore = 'C';
+          else if (num >= 2.0) initialScore = 'D';
+          else initialScore = 'F';
+        } else {
+          initialScore = String(grade.score).toUpperCase();
+        }
+      } else if (isZeroHundred) {
+        const num = parseFloat(grade.score);
+        initialScore = !isNaN(num) ? String(Math.round(num)) : '';
+      } else {
+        const num = parseFloat(grade.score);
+        initialScore = !isNaN(num) ? num.toFixed(1) : '';
+      }
+    }
+
+    return {
+      score: initialScore,
+      teacherNote: grade?.teacherNote || '',
+      isNotified: grade?.isNotified || false,
+      notifiedAt: grade?.notifiedAt || null,
+      isRead: grade?.isRead || false
+    };
+  }, [isLetterScale, isZeroHundred]);
+
   useEffect(() => {
     if (!isOpen) {
       initializedTaskIdRef.current = null;
       return;
     }
-
     if (!task) return;
 
-    // Solo inicializar desde cero si es una tarea nueva o si el modal se acaba de abrir
     if (initializedTaskIdRef.current !== task.id) {
       initializedTaskIdRef.current = task.id;
       const initial = {};
       courseStudents.forEach((student) => {
-        const grade = task.studentGrades?.[student.id];
-        let initialScore = '';
-
-        if (grade?.letterGrade) {
-          initialScore = grade.letterGrade;
-        } else if (grade?.score !== null && grade?.score !== undefined && grade?.score !== '') {
-          if (isLetterScale) {
-            const num = parseFloat(grade.score);
-            if (!isNaN(num)) {
-              if (num >= 4.5) initialScore = 'A';
-              else if (num >= 3.5) initialScore = 'B';
-              else if (num >= 3.0) initialScore = 'C';
-              else if (num >= 2.0) initialScore = 'D';
-              else initialScore = 'F';
-            } else {
-              initialScore = String(grade.score).toUpperCase();
-            }
-          } else if (isZeroHundred) {
-            const num = parseFloat(grade.score);
-            initialScore = !isNaN(num) ? String(Math.round(num)) : '';
-          } else {
-            const num = parseFloat(grade.score);
-            initialScore = !isNaN(num) ? num.toFixed(1) : '';
-          }
-        }
-
-        initial[student.id] = {
-          score: initialScore,
-          teacherNote: grade?.teacherNote || '',
-          isNotified: grade?.isNotified || false,
-          notifiedAt: grade?.notifiedAt || null,
-          isRead: grade?.isRead || false
-        };
+        initial[student.id] = buildInitialStudentDraft(task.studentGrades?.[student.id]);
       });
-
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setDraftGrades(initial);
       setIsResending({});
       setReSubmittedStudents({});
       setNotificationSuccess({});
     } else {
-      // Si la lista de estudiantes cambia mientras el modal está abierto para la misma tarea,
-      // solo incorporamos estudiantes faltantes sin pisar jamás las notas que el docente ya escribió.
       setDraftGrades((prev) => {
-        let hasMissing = false;
-        courseStudents.forEach((student) => {
-          if (!prev[student.id]) {
-            hasMissing = true;
-          }
-        });
-        if (!hasMissing) return prev;
-
+        let changed = false;
         const next = { ...prev };
         courseStudents.forEach((student) => {
+          const remoteGrade = task.studentGrades?.[student.id];
           if (!next[student.id]) {
-            const grade = task.studentGrades?.[student.id];
-            let initialScore = '';
-            if (grade?.letterGrade) {
-              initialScore = grade.letterGrade;
-            } else if (grade?.score !== null && grade?.score !== undefined && grade?.score !== '') {
-              if (isLetterScale) {
-                const num = parseFloat(grade.score);
-                if (!isNaN(num)) {
-                  if (num >= 4.5) initialScore = 'A';
-                  else if (num >= 3.5) initialScore = 'B';
-                  else if (num >= 3.0) initialScore = 'C';
-                  else if (num >= 2.0) initialScore = 'D';
-                  else initialScore = 'F';
-                } else {
-                  initialScore = String(grade.score).toUpperCase();
-                }
-              } else if (isZeroHundred) {
-                const num = parseFloat(grade.score);
-                initialScore = !isNaN(num) ? String(Math.round(num)) : '';
-              } else {
-                const num = parseFloat(grade.score);
-                initialScore = !isNaN(num) ? num.toFixed(1) : '';
-              }
-            }
+            next[student.id] = buildInitialStudentDraft(remoteGrade);
+            changed = true;
+          } else if (
+            Boolean(remoteGrade?.isRead) !== Boolean(next[student.id].isRead) ||
+            Boolean(remoteGrade?.isNotified) !== Boolean(next[student.id].isNotified)
+          ) {
             next[student.id] = {
-              score: initialScore,
-              teacherNote: grade?.teacherNote || '',
-              isNotified: grade?.isNotified || false,
-              notifiedAt: grade?.notifiedAt || null,
-              isRead: grade?.isRead || false
+              ...next[student.id],
+              isRead: Boolean(remoteGrade?.isRead || next[student.id].isRead),
+              isNotified: Boolean(remoteGrade?.isNotified || next[student.id].isNotified)
             };
+            changed = true;
           }
         });
-        return next;
+        return changed ? next : prev;
       });
     }
-  }, [isOpen, task?.id, courseStudents, isLetterScale, isZeroHundred]);
+  }, [isOpen, task, courseStudents, buildInitialStudentDraft]);
 
-  // Manejar bloqueo de scroll del fondo y tecla Escape
+  useEffect(() => {
+    if (!isOpen || !highlightedStudentId) return;
+    const timer = setTimeout(() => {
+      const el = studentRowRefs.current[highlightedStudentId];
+      if (el && typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    }, 100);
+    return () => clearTimeout(timer);
+  }, [isOpen, highlightedStudentId]);
+
+  // Manejar tecla Escape
   useEffect(() => {
     if (!isOpen) return;
 
@@ -174,18 +153,15 @@ export default function TeacherGradingModal({
       }
     };
 
-    const originalOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
     window.addEventListener('keydown', handleKeyDown);
 
     return () => {
-      document.body.style.overflow = originalOverflow;
       window.removeEventListener('keydown', handleKeyDown);
     };
   }, [isOpen, onClose]);
 
   // Evaluar validez y aprobación de una calificación de manera reactiva
-  const evaluateGrade = (scoreVal) => {
+  const evaluateGrade = useCallback((scoreVal) => {
     if (scoreVal === '' || scoreVal === null || scoreVal === undefined) {
       return { isGraded: false, isValid: false, isApproved: false, displayVal: '' };
     }
@@ -224,7 +200,7 @@ export default function TeacherGradingModal({
       isApproved,
       displayVal: isZeroHundred ? String(Math.round(num)) : num.toFixed(1)
     };
-  };
+  }, [isLetterScale, isZeroHundred, minNumeric, maxNumeric, passingValue]);
 
   // Determinar si la tarea ya ha sido emitida/guardada en lote
   const isTaskBatchSaved = useMemo(() => {
@@ -246,7 +222,7 @@ export default function TeacherGradingModal({
       const evalRes = evaluateGrade(draft?.score);
       return evalRes.isGraded && evalRes.isValid;
     });
-  }, [courseStudents, draftGrades, format, passingValue]);
+  }, [courseStudents, draftGrades, evaluateGrade]);
 
   // Contador de alumnos con notas válidas
   const validGradedCount = useMemo(() => {
@@ -255,7 +231,7 @@ export default function TeacherGradingModal({
       const evalRes = evaluateGrade(draft?.score);
       return evalRes.isGraded && evalRes.isValid;
     }).length;
-  }, [courseStudents, draftGrades, format, passingValue]);
+  }, [courseStudents, draftGrades, evaluateGrade]);
 
   if (!isOpen || !task) return null;
 
@@ -485,6 +461,10 @@ export default function TeacherGradingModal({
     scaleLabel = '1.0 a 5.0';
   }
 
+  const confirmedCount = courseStudents.filter((s) =>
+    Boolean(task?.studentGrades?.[s.id]?.isRead || draftGrades[s.id]?.isRead)
+  ).length;
+
   return createPortal(
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-6 bg-slate-950/60 backdrop-blur-xs animate-in fade-in duration-200 select-none touch-none"
@@ -535,9 +515,17 @@ export default function TeacherGradingModal({
 
         {/* Leyenda de Semáforo adaptativa */}
         <div className="px-4 sm:px-6 py-2.5 bg-slate-50 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
-          <span className="font-bold text-slate-700">
-            Criterio Visual ({scaleLabel}):
-          </span>
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <span className="font-bold text-slate-700">
+              Criterio Visual ({scaleLabel}):
+            </span>
+            {courseStudents.length > 0 && (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold bg-indigo-50 text-indigo-800 border border-indigo-200">
+                <FileCheck className="w-3.5 h-3.5 text-indigo-600" />
+                {confirmedCount} de {courseStudents.length} notas aceptadas
+              </span>
+            )}
+          </div>
           <div className="flex items-center gap-3 sm:gap-4">
             <span className="text-emerald-700 font-bold flex items-center gap-1.5">
               <span className="w-2.5 h-2.5 rounded-full bg-emerald-500"></span> {passingLegend}
@@ -561,6 +549,8 @@ export default function TeacherGradingModal({
               const evalRes = evaluateGrade(draft.score);
 
               const existingGrade = task.studentGrades?.[student.id];
+              const isStudentRead = Boolean(existingGrade?.isRead || draft.isRead);
+              const isHighlighted = highlightedStudentId === student.id;
               const studentAppeal = appeals?.find(
                 (a) =>
                   (a.taskId === task.id || a.assignment_id === task.id) &&
@@ -579,32 +569,17 @@ export default function TeacherGradingModal({
               const isLocked = isTaskBatchSaved && (!isAppealAccepted || wasResent);
               const canResend = isTaskBatchSaved && isAppealAccepted && !wasResent;
 
-              const guardianId = student.guardianId || student.guardian_id;
-              const guardianFromCache = guardianId ? (cachedProfiles[guardianId] || KNOWN_GUARDIANS_FALLBACK[guardianId]) : null;
-
-              // Obtener nombre del acudiente limpio y sin repeticiones
-              const guardianDisplayName =
-                (student.acudiente?.nombre && student.acudiente.nombre !== 'Sin acudiente' && student.acudiente.nombre !== 'Sin asignar' ? student.acudiente.nombre : null) ||
-                (student.tutor?.nombre && student.tutor.nombre !== 'Sin acudiente' && student.tutor.nombre !== 'Sin asignar' ? student.tutor.nombre : null) ||
-                (student.guardian?.nombre && student.guardian.nombre !== 'Sin acudiente' && student.guardian.nombre !== 'Sin asignar' ? student.guardian.nombre : null) ||
-                (student.guardian?.name && student.guardian.name !== 'Sin acudiente' && student.guardian.name !== 'Sin asignar' ? student.guardian.name : null) ||
-                (student.guardianName &&
-                student.guardianName !== 'Sin acudiente' &&
-                student.guardianName !== 'Sin asignar'
-                  ? student.guardianName
-                  : null) ||
-                guardianFromCache?.full_name ||
-                guardianFromCache?.name ||
-                null;
-
               return (
                 <div
                   key={student.id}
+                  ref={(el) => {
+                    studentRowRefs.current[student.id] = el;
+                  }}
                   className={`p-4 rounded-2xl border transition-all ${
-                    canResend
-                      ? 'border-emerald-300 bg-emerald-50/20 shadow-xs ring-1 ring-emerald-300'
-                      : student.isTargetStudent
-                        ? 'border-purple-300 bg-purple-50/20 shadow-2xs'
+                    isHighlighted
+                      ? 'border-purple-400 bg-purple-50/30 shadow-xs ring-2 ring-purple-300'
+                      : canResend
+                        ? 'border-emerald-300 bg-emerald-50/20 shadow-xs ring-1 ring-emerald-300'
                         : isLocked
                           ? 'border-slate-200 bg-slate-50/40 shadow-2xs'
                           : 'border-slate-200/80 bg-white shadow-2xs'
@@ -615,11 +590,6 @@ export default function TeacherGradingModal({
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <h5 className="font-bold text-slate-800 text-sm truncate">{student.name}</h5>
-                        {student.isTargetStudent && (
-                          <span className="px-1.5 py-0.2 rounded-md text-[10px] font-black bg-purple-100 text-purple-800 shrink-0">
-                            María José
-                          </span>
-                        )}
                         {appealStatus && appealStatus !== APPEAL_STATUS.CALIFICADA && (
                           <GradeAppealBadge status={appealStatus} size="sm" />
                         )}
@@ -733,7 +703,7 @@ export default function TeacherGradingModal({
 
                     {/* Estado de Notificación y Acción Condicional */}
                     <div className="flex items-center justify-between pt-1 flex-wrap gap-2">
-                      <div className="text-xs flex items-center flex-wrap gap-1.5">
+                      <div className="text-xs flex items-center flex-wrap gap-2">
                         {draft.isNotified || (isTaskBatchSaved && !canResend) ? (
                           <span className="text-emerald-700 font-bold inline-flex items-center gap-1">
                             <CheckCircle2 className="w-3.5 h-3.5" /> Notificado
@@ -744,11 +714,15 @@ export default function TeacherGradingModal({
                           </span>
                         ) : null}
 
-                        {draft.isRead && (
-                          <span className="text-indigo-700 font-bold inline-flex items-center gap-1 ml-1">
-                            • <FileCheck className="w-3.5 h-3.5" /> Firmado de enterado
+                        {isStudentRead ? (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 shadow-2xs">
+                            <FileCheck className="w-3.5 h-3.5 text-indigo-600" /> Nota aceptada
                           </span>
-                        )}
+                        ) : draft.isNotified || (isTaskBatchSaved && !canResend) ? (
+                          <span className="text-slate-500 font-semibold text-xs inline-flex items-center gap-1">
+                            • Pendiente de firma
+                          </span>
+                        ) : null}
                       </div>
 
                       {/* Botón Reenviar exclusivamente cuando la apelación fue aceptada */}

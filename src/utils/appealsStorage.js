@@ -87,6 +87,35 @@ export function normalizeAppeal(row) {
 
 export const normalizeAppealRow = normalizeAppeal;
 
+function appealIdentity(appeal) {
+  const taskId = appeal?.assignment_id || appeal?.task_id || appeal?.taskId;
+  const studentId = appeal?.student_id || appeal?.estudiante_id || appeal?.studentId;
+  if (taskId && studentId) return getAppealKey(taskId, studentId);
+  return appeal?.id ? `id:${appeal.id}` : null;
+}
+
+/**
+ * Fusiona apelaciones locales (optimistas) con las remotas de Supabase.
+ * La identidad de una apelación es `${tarea}:${estudiante}` (única en BD), no su `id`:
+ * el registro optimista local usa un ID sintético (`appeal-...`) mientras Supabase
+ * asigna un UUID, por lo que fusionar por `id` produciría duplicados.
+ * Si `remoteAppeals` es null (Supabase no disponible) se conservan las locales.
+ */
+export function mergeAppeals(localAppeals = [], remoteAppeals = null) {
+  const merged = new Map();
+  for (const appeal of localAppeals || []) {
+    const key = appealIdentity(appeal);
+    if (key) merged.set(key, appeal);
+  }
+  if (Array.isArray(remoteAppeals)) {
+    for (const appeal of remoteAppeals) {
+      const key = appealIdentity(appeal);
+      if (key) merged.set(key, appeal);
+    }
+  }
+  return Array.from(merged.values());
+}
+
 /**
  * Consulta Supabase para obtener apelaciones reales con fallback silencioso a local
  */

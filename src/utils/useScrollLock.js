@@ -49,3 +49,40 @@ export function useScrollLock(isOpen) {
     };
   }, [isOpen]);
 }
+
+let ghostShieldActive = false;
+let ghostShieldTimer = null;
+
+function handleGhostCaptureEvent(e) {
+  if (!ghostShieldActive) return;
+  e.stopPropagation();
+  e.stopImmediatePropagation();
+  if (e.cancelable && typeof e.preventDefault === 'function') {
+    e.preventDefault();
+  }
+}
+
+export function isGhostEventShieldActive() {
+  return ghostShieldActive;
+}
+
+export function activateGhostEventShield(durationMs = 400) {
+  if (typeof window === 'undefined') return;
+  if (!ghostShieldActive) {
+    ghostShieldActive = true;
+    window.addEventListener('click', handleGhostCaptureEvent, true);
+    window.addEventListener('pointerup', handleGhostCaptureEvent, true);
+    window.addEventListener('touchend', handleGhostCaptureEvent, true);
+  }
+  if (ghostShieldTimer) {
+    clearTimeout(ghostShieldTimer);
+  }
+  ghostShieldTimer = setTimeout(() => {
+    ghostShieldActive = false;
+    ghostShieldTimer = null;
+    window.removeEventListener('click', handleGhostCaptureEvent, true);
+    window.removeEventListener('pointerup', handleGhostCaptureEvent, true);
+    window.removeEventListener('touchend', handleGhostCaptureEvent, true);
+  }, durationMs);
+}
+

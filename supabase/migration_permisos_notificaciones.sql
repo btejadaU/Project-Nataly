@@ -35,7 +35,7 @@ create policy "usuarios autenticados insertan notificaciones"
   to authenticated
   with check (true);
 
--- 4. Política de LECTURA (SELECT): Destinatarios, docentes y administradores pueden leer
+-- 4. Política de LECTURA (SELECT): Destinatarios, docentes de la tarea/estudiante y administradores pueden leer
 drop policy if exists "acudientes leen notificaciones" on public.notificaciones;
 drop policy if exists "usuarios autenticados leen notificaciones" on public.notificaciones;
 create policy "usuarios autenticados leen notificaciones"
@@ -44,8 +44,23 @@ create policy "usuarios autenticados leen notificaciones"
   to authenticated
   using (
     recipient_id = auth.uid()
-    or public.es_profesor()
     or public.es_administrador()
+    or (
+      public.es_profesor()
+      and (
+        exists (
+          select 1 from public.tareas t
+          where t.id = notificaciones.assignment_id
+            and t.teacher_id = auth.uid()
+        )
+        or exists (
+          select 1 from public.estudiantes e
+          join public.asignaciones_docentes ad on ad.class_group_id = e.class_group_id
+          where e.id = notificaciones.student_id
+            and ad.teacher_id = auth.uid()
+        )
+      )
+    )
   );
 
 -- 5. Política de ACTUALIZACIÓN (UPDATE): El destinatario puede marcar como leída

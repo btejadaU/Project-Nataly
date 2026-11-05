@@ -59,12 +59,12 @@ on conflict (id) do nothing;
 -- ==============================================================================
 -- 4. ASIGNATURAS
 -- ==============================================================================
-insert into public.asignaturas (id, name, short_name, icon, color)
+insert into public.asignaturas (id, name, icon, color)
 values
-  ('20000000-0000-0000-0000-000000000001', 'Lengua Castellana', 'Español', 'BookOpen', 'amber'),
-  ('20000000-0000-0000-0000-000000000002', 'Inglés', 'Inglés', 'Languages', 'blue'),
-  ('20000000-0000-0000-0000-000000000003', 'Matemáticas', 'Matemáticas', 'Calculator', 'purple'),
-  ('20000000-0000-0000-0000-000000000004', 'Ética y Valores', 'Ética', 'HeartHandshake', 'emerald')
+  ('20000000-0000-0000-0000-000000000001', 'Lengua Castellana', 'BookOpen', 'amber'),
+  ('20000000-0000-0000-0000-000000000002', 'Inglés', 'Languages', 'blue'),
+  ('20000000-0000-0000-0000-000000000003', 'Matemáticas', 'Calculator', 'purple'),
+  ('20000000-0000-0000-0000-000000000004', 'Ética y Valores', 'HeartHandshake', 'emerald')
 on conflict (id) do nothing;
 
 -- ==============================================================================
@@ -232,7 +232,7 @@ on conflict (id) do nothing;
 -- 10. CALIFICACIONES DE PRUEBA
 -- ==============================================================================
 insert into public.calificaciones (
-  assignment_id, student_id, score, teacher_note, ai_message,
+  assignment_id, student_id, score, teacher_note,
   is_notified, notified_at, is_read, read_at
 )
 values
@@ -241,7 +241,6 @@ values
     '40000000-0000-0000-0000-000000000001', -- María José Rodríguez
     4.8,
     'Excelente procedimiento algebraico y entrega puntual.',
-    'Dominio sobresaliente en resolución de funciones lineales.',
     true, now() - interval '1 day', false, null
   ),
   (
@@ -249,7 +248,6 @@ values
     '40000000-0000-0000-0000-000000000002', -- Juan Sebastián López
     3.8,
     'Buen esfuerzo, reforzar la comprobación de los últimos ejercicios.',
-    'Progreso positivo en matemáticas, requiere afianzar despejes.',
     true, now() - interval '1 day', true, now() - interval '12 hours'
   ),
   (
@@ -257,7 +255,6 @@ values
     '40000000-0000-0000-0000-000000000001', -- María José Rodríguez
     4.5,
     'Redacción fluida con argumentos bien fundamentados.',
-    'Destacada capacidad de análisis literario.',
     true, now() - interval '2 days', true, now() - interval '1 day'
   )
 on conflict (assignment_id, student_id) do nothing;

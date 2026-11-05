@@ -1,9 +1,14 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { X, BookOpen, Award, CheckCircle2, MessageSquare, AlertCircle, ChevronDown, ChevronUp, Search, Calendar, User } from 'lucide-react';
+import { X, BookOpen, CheckCircle2, MessageSquare, AlertCircle, ChevronDown, ChevronUp, Search, Calendar, User } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import GradeAppealBadge from '../common/GradeAppealBadge';
 import { APPEAL_STATUS } from '../../utils/appealsStorage';
+import {
+  formatInstitutionalGrade,
+  isPassingInstitutionalGrade,
+  getInstitutionalScaleLabel
+} from '../../utils/gradeMask';
 import { useScrollLock } from '../../utils/useScrollLock';
 
 export default function AllGradesModal({
@@ -20,7 +25,6 @@ export default function AllGradesModal({
 
   const { gradingSettings, appeals, activeStudentId } = useApp();
   const passingScore = Number(gradingSettings?.passingValue ?? (gradingSettings?.format === 'zero_hundred' ? 60 : 3.0));
-  const maxScoreLabel = gradingSettings?.format === 'zero_hundred' ? '100' : '5.0';
 
   const [searchTerm, setSearchTerm] = useState('');
   const [expandedSubjectId, setExpandedSubjectId] = useState(null);
@@ -55,7 +59,6 @@ export default function AllGradesModal({
     const query = searchTerm.toLowerCase();
     return subjectsWithGrades.filter(subject =>
       (subject.name || '').toLowerCase().includes(query) ||
-      (subject.shortName || '').toLowerCase().includes(query) ||
       subject.gradedTasks.some(t => (t.title || '').toLowerCase().includes(query))
     );
   }, [subjectsWithGrades, searchTerm]);
@@ -109,8 +112,8 @@ export default function AllGradesModal({
         <div className="grid grid-cols-3 gap-2 px-4 py-3 bg-purple-50/50 border-b border-purple-100 text-center">
           <div className="bg-white rounded-xl p-2 border border-purple-100 shadow-2xs">
             <span className="text-[10px] font-bold text-slate-500 uppercase block">Promedio General</span>
-            <span className={`text-base sm:text-xl font-black ${averageScore !== '—' && Number(averageScore) < passingScore ? 'text-rose-700' : 'text-emerald-700'}`}>
-              {averageScore} <span className="text-xs font-semibold text-slate-500">/ {maxScoreLabel}</span>
+            <span className={`text-base sm:text-xl font-black ${averageScore !== '—' && !isPassingInstitutionalGrade(averageScore, gradingSettings, averageScore) ? 'text-rose-700' : 'text-emerald-700'}`}>
+              {averageScore} <span className="text-xs font-semibold text-slate-500">{getInstitutionalScaleLabel(gradingSettings, 'slash')}</span>
             </span>
           </div>
           <div className="bg-white rounded-xl p-2 border border-purple-100 shadow-2xs">
@@ -162,7 +165,7 @@ export default function AllGradesModal({
                       <span className="w-2 h-2 rounded-full bg-purple-600 shrink-0" />
                       <div className="min-w-0">
                         <h4 className="text-sm font-bold text-slate-900 truncate">
-                          {subject.name || subject.shortName}
+                          {subject.name}
                         </h4>
                         <p className="text-[11px] text-slate-500">
                           {hasGrades ? `${subject.gradedTasks.length} actividades evaluadas` : 'Sin calificaciones'}
@@ -181,7 +184,7 @@ export default function AllGradesModal({
                                 : 'text-slate-400'
                             }`}
                         >
-                          {subject.average !== null ? (gradingSettings?.format === 'zero_hundred' ? Math.round(subject.average) : subject.average.toFixed(1)) : '—'}
+                          {subject.average !== null ? formatInstitutionalGrade(subject.average, gradingSettings) : '—'}
                         </strong>
                       </div>
                       <button
@@ -235,12 +238,13 @@ export default function AllGradesModal({
                                 </div>
 
                                 <strong
-                                  className={`text-lg sm:text-xl font-black px-2 py-0.5 rounded-lg shrink-0 ${score < passingScore
+                                  className={`text-lg sm:text-xl font-black px-2 py-0.5 rounded-lg shrink-0 ${
+                                    !isPassingInstitutionalGrade(score, gradingSettings, task.studentGrade?.letterGrade)
                                       ? 'text-rose-700 bg-rose-50 border border-rose-200'
                                       : 'text-emerald-700 bg-emerald-50 border border-emerald-200'
-                                    }`}
+                                  }`}
                                 >
-                                  {gradingSettings?.format === 'zero_hundred' ? Math.round(score) : score.toFixed(1)}
+                                  {formatInstitutionalGrade(score, gradingSettings, task.studentGrade?.letterGrade)}
                                 </strong>
                               </div>
 

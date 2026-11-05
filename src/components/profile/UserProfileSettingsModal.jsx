@@ -21,7 +21,7 @@ import {
   Fingerprint,
   Smartphone
 } from 'lucide-react';
-import Swal from 'sweetalert2';
+import Swal from '../../utils/swal';
 import { supabase } from '../../lib/supabase';
 import { useAuth } from '../../context/AuthContext';
 import { useApp } from '../../context/AppContext';
@@ -102,11 +102,9 @@ export default function UserProfileSettingsModal({ isOpen, onClose }) {
   const [isSavingPhone, setIsSavingPhone] = useState(false);
   const [phoneError, setPhoneError] = useState('');
 
-  // Sincronizar correo y teléfono si cambia el perfil o estado del modal sin disparo en cascada
-  const [prevSyncKey, setPrevSyncKey] = useState(() => `${profile?.id}-${profile?.email}-${profile?.phone}-${isOpen}`);
-  const syncKey = `${profile?.id}-${profile?.email}-${profile?.phone}-${isOpen}`;
-  if (prevSyncKey !== syncKey) {
-    setPrevSyncKey(syncKey);
+  // Sincronizar correo y teléfono si cambia el perfil o estado del modal
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setCustomEmail(isPlaceholderEmail ? '' : (profile?.email || ''));
     setCustomPhone(profile?.phone || '');
     setIsEditingEmail(false);
@@ -114,7 +112,7 @@ export default function UserProfileSettingsModal({ isOpen, onClose }) {
     setEmailError('');
     setPhoneError('');
     resetPasswordForm();
-  }
+  }, [profile?.id, profile?.email, profile?.phone, isOpen, isPlaceholderEmail]);
 
   // Manejar tecla Escape
   useEffect(() => {
@@ -143,14 +141,6 @@ export default function UserProfileSettingsModal({ isOpen, onClose }) {
   const roleIcon =
     role === 'admin' ? ShieldCheck : role === 'teacher' ? GraduationCap : HeartHandshake;
   const RoleIconComponent = roleIcon;
-
-  const userInitials = (profile?.full_name || 'U')
-    .split(' ')
-    .filter(Boolean)
-    .slice(0, 2)
-    .map(p => p[0])
-    .join('')
-    .toUpperCase();
 
   // Estudiantes a cargo si es acudiente
   const guardianStudents = role === 'guardian' ? students : [];

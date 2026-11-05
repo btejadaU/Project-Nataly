@@ -54,6 +54,7 @@ test('header backdrop: stopPropagation and preventDefault behavior on closeDropd
 
   closeDropdowns(mockMouseEvent);
   assert.equal(mousePropagationStopped, true, 'Debe detener la propagación del clic exterior');
+  assert.equal(mouseDefaultPrevented, true, 'Debe prevenir la acción por defecto cuando es cancelable');
 });
 
 test('header backdrop: ghost-click capture shield annihilates any synthetic events dispatched during dismissal', () => {

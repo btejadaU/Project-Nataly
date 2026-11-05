@@ -54,6 +54,7 @@ create table public.cursos (
   section text not null check (length(section) between 1 and 3),
   salon_id uuid not null references public.salones(id) on delete restrict,
   director_id uuid references public.perfiles_profesores(id) on delete set null,
+  schedule_config jsonb not null default '{"startHour":"07:00","totalSlots":6,"breaks":[]}'::jsonb,
   created_at timestamptz not null default now(),
   unique (grado_id, section)
 );
@@ -61,7 +62,6 @@ create table public.cursos (
 create table public.asignaturas (
   id uuid primary key default gen_random_uuid(),
   name text not null unique,
-  short_name text not null,
   icon text,
   color text,
   created_at timestamptz not null default now()
@@ -85,6 +85,7 @@ create table public.asignaciones_docentes (
   subject_id uuid not null references public.asignaturas(id) on delete cascade,
   class_group_id uuid not null references public.cursos(id) on delete cascade,
   academic_year integer not null default extract(year from current_date)::integer,
+  unique (class_group_id, subject_id),
   unique (teacher_id, subject_id, class_group_id, academic_year)
 );
 
@@ -101,20 +102,22 @@ create table public.horarios (
   label text
 );
 
-create or replace function public.generar_horario_asignacion()
-returns trigger language plpgsql security definer set search_path = public
-as $$
-declare slot_number integer;
-begin
-  select count(*) into slot_number from public.horarios where class_group_id = new.class_group_id;
-  insert into public.horarios (class_group_id, subject_id, teacher_id, day_of_week, start_time, end_time)
-  values (new.class_group_id, new.subject_id, new.teacher_id, 1 + (slot_number % 5), time '07:00' + make_interval(hours => (slot_number % 4) * 2), time '08:30' + make_interval(hours => (slot_number % 4) * 2));
-  return new;
-end;
-$$;
+-- Relación muchos-a-muchos entre profesores y las materias que dictan
+create table if not exists public.profesor_materias (
+  id uuid primary key default gen_random_uuid(),
+  teacher_id uuid not null references public.perfiles_profesores(id) on delete cascade,
+  subject_id uuid not null references public.asignaturas(id) on delete cascade,
+  created_at timestamptz not null default now(),
+  unique (teacher_id, subject_id)
+);
 
-create trigger despues_de_asignar_docente after insert on public.asignaciones_docentes
-for each row execute procedure public.generar_horario_asignacion();
+create table if not exists public.configuracion (
+  id integer primary key default 1,
+  version_minima text not null default '0.1.13',
+  url_actualizacion text,
+  created_at timestamptz not null default now()
+);
+insert into public.configuracion (id, version_minima) values (1, '0.1.13') on conflict (id) do nothing;
 
 create table public.configuracion_calificaciones (
   id boolean primary key default true check (id),
@@ -144,7 +147,6 @@ create table public.calificaciones (
   score numeric,
   letter_grade text,
   teacher_note text,
-  ai_message text,
   is_notified boolean not null default false,
   notified_at timestamptz,
   is_read boolean not null default false,
@@ -156,13 +158,29 @@ create table public.calificaciones (
 
 create table public.notificaciones (
   id uuid primary key default gen_random_uuid(),
-  recipient_id uuid not null references public.perfiles_acudientes(id) on delete cascade,
+  recipient_id uuid not null references public.perfiles(id) on delete cascade,
   student_id uuid references public.estudiantes(id) on delete cascade,
   assignment_id uuid references public.tareas(id) on delete cascade,
   title text not null,
   message text not null,
   is_read boolean not null default false,
   created_at timestamptz not null default now()
+);
+
+create table if not exists public.apelaciones_calificaciones (
+  id uuid primary key default gen_random_uuid(),
+  assignment_id uuid not null references public.tareas(id) on delete cascade,
+  student_id uuid not null references public.estudiantes(id) on delete cascade,
+  guardian_id uuid references public.perfiles_acudientes(id) on delete set null,
+  teacher_id uuid references public.perfiles_profesores(id) on delete set null,
+  subject_id uuid references public.asignaturas(id) on delete set null,
+  class_group_id uuid references public.cursos(id) on delete set null,
+  reason text not null,
+  status text not null default 'EN_REVISION' check (status in ('CALIFICADA', 'EN_REVISION', 'REVISION_ACEPTADA', 'REVISION_RECHAZADA')),
+  teacher_response text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (assignment_id, student_id)
 );
 
 create type public.estado_asistencia as enum ('presente', 'ausente', 'tardanza', 'justificada');
@@ -180,51 +198,148 @@ create table public.asistencias (
   unique (student_id, class_group_id, subject_id, date)
 );
 
-create or replace function public.notificar_falta_estudiante()
+create or replace function public.notificar_asistencia_completa()
 returns trigger language plpgsql security definer set search_path = public
 as $$
 declare
   v_guardian_id uuid;
   v_student_name text;
   v_subject_name text;
+  v_title text;
+  v_message text;
 begin
-  if new.status in ('ausente', 'tardanza') then
-    select guardian_id, full_name into v_guardian_id, v_student_name
-    from public.estudiantes
-    where id = new.student_id;
+  select guardian_id, full_name into v_guardian_id, v_student_name
+  from public.estudiantes
+  where id = new.student_id;
 
-    if new.subject_id is not null then
-      select name into v_subject_name from public.asignaturas where id = new.subject_id;
-    else
-      v_subject_name := 'la jornada escolar';
-    end if;
-
-    if v_guardian_id is not null then
-      insert into public.notificaciones (
-        recipient_id,
-        student_id,
-        title,
-        message,
-        is_read
-      ) values (
-        v_guardian_id,
-        new.student_id,
-        case when new.status = 'ausente' then 'Alerta de Inasistencia' else 'Reporte de Llegada Tarde' end,
-        case when new.status = 'ausente'
-          then 'Se registró una inasistencia para ' || split_part(v_student_name, ' ', 1) || ' a la clase de ' || coalesce(v_subject_name, 'clase') || ' el día ' || to_char(new.date, 'DD/MM/YYYY') || '.' || coalesce(' Observación: ' || new.note, '')
-          else 'Se registró una llegada tarde de ' || split_part(v_student_name, ' ', 1) || ' en ' || coalesce(v_subject_name, 'clase') || ' el día ' || to_char(new.date, 'DD/MM/YYYY') || '.'
-        end,
-        false
-      );
-    end if;
+  if v_guardian_id is null then
+    return new;
   end if;
+
+  if new.subject_id is not null then
+    select name into v_subject_name from public.asignaturas where id = new.subject_id;
+  else
+    v_subject_name := 'la jornada escolar';
+  end if;
+
+  if new.status = 'presente' then
+    v_title := 'Asistencia Registrada';
+    v_message := 'El estudiante ' || v_student_name || ' asistió puntualmente a ' || coalesce(v_subject_name, 'la clase') || ' el día ' || to_char(new.date, 'DD/MM/YYYY') || '.';
+  elsif new.status = 'ausente' then
+    v_title := 'Alerta de Inasistencia';
+    v_message := 'Se registró una inasistencia para ' || v_student_name || ' en la clase de ' || coalesce(v_subject_name, 'la materia') || ' el día ' || to_char(new.date, 'DD/MM/YYYY') || '.' ||
+                 case when new.note is not null and btrim(new.note) <> '' then ' Observación: ' || new.note else '' end;
+  elsif new.status = 'tardanza' then
+    v_title := 'Reporte de Llegada Tarde';
+    v_message := 'Se registró una llegada tarde de ' || v_student_name || ' en la clase de ' || coalesce(v_subject_name, 'la materia') || ' el día ' || to_char(new.date, 'DD/MM/YYYY') || '.' ||
+                 case when new.note is not null and btrim(new.note) <> '' then ' Observación: ' || new.note else '' end;
+  elsif new.status = 'justificada' then
+    v_title := 'Asistencia Justificada';
+    v_message := 'Se registró excusa/inasistencia justificada para ' || v_student_name || ' en ' || coalesce(v_subject_name, 'la materia') || ' el día ' || to_char(new.date, 'DD/MM/YYYY') || '.';
+  else
+    return new;
+  end if;
+
+  insert into public.notificaciones (
+    recipient_id,
+    student_id,
+    title,
+    message,
+    is_read
+  ) values (
+    v_guardian_id,
+    new.student_id,
+    v_title,
+    v_message,
+    false
+  );
+
   return new;
 end;
 $$;
 
-create trigger despues_de_registrar_asistencia
-after insert or update of status on public.asistencias
-for each row execute procedure public.notificar_falta_estudiante();
+create trigger despues_de_guardar_asistencia
+after insert or update of status, note on public.asistencias
+for each row execute procedure public.notificar_asistencia_completa();
+
+create or replace function public.notificar_calificacion_registrada()
+returns trigger language plpgsql security definer set search_path = public
+as $$
+declare
+  v_guardian_id uuid;
+  v_student_name text;
+  v_task_title text;
+  v_subject_name text;
+  v_format public.formato_calificacion;
+  v_score_label text;
+begin
+  if new.score is null and new.letter_grade is null then
+    return new;
+  end if;
+
+  if tg_op = 'UPDATE' and old.score is not distinct from new.score and old.letter_grade is not distinct from new.letter_grade and old.teacher_note is not distinct from new.teacher_note then
+    return new;
+  end if;
+
+  select guardian_id, full_name into v_guardian_id, v_student_name
+  from public.estudiantes
+  where id = new.student_id;
+
+  if v_guardian_id is null then
+    return new;
+  end if;
+
+  select t.title, a.name into v_task_title, v_subject_name
+  from public.tareas t
+  left join public.asignaturas a on a.id = t.subject_id
+  where t.id = new.assignment_id;
+
+  select format into v_format
+  from public.configuracion_calificaciones
+  where id = true;
+
+  if v_format = 'a_f' then
+    v_score_label := coalesce(
+      new.letter_grade,
+      case
+        when new.score >= 4.5 then 'A'
+        when new.score >= 3.5 then 'B'
+        when new.score >= 3.0 then 'C'
+        when new.score >= 2.0 then 'D'
+        else 'F'
+      end
+    );
+  elsif v_format = 'zero_hundred' then
+    v_score_label := coalesce(round(new.score)::text, new.letter_grade, '') || ' / 100';
+  else
+    v_score_label := coalesce(round(new.score::numeric, 1)::text, new.letter_grade, '') || ' / 5.0';
+  end if;
+
+  insert into public.notificaciones (
+    recipient_id,
+    student_id,
+    assignment_id,
+    title,
+    message,
+    is_read
+  ) values (
+    v_guardian_id,
+    new.student_id,
+    new.assignment_id,
+    'Nueva Calificación: ' || coalesce(v_subject_name, 'Actividad Evaluada'),
+    'El docente ha calificado la actividad "' || coalesce(v_task_title, 'Tarea') || '" de ' || split_part(v_student_name, ' ', 1) ||
+    '. Nota obtenida: ' || v_score_label || '.' ||
+    case when new.teacher_note is not null and btrim(new.teacher_note) <> '' then ' Observación: "' || new.teacher_note || '"' else '' end,
+    false
+  );
+
+  return new;
+end;
+$$;
+
+create trigger despues_de_guardar_calificacion
+after insert or update of score, letter_grade, teacher_note on public.calificaciones
+for each row execute procedure public.notificar_calificacion_registrada();
 
 create or replace function public.notificar_nueva_tarea()
 returns trigger language plpgsql security definer set search_path = public
@@ -362,6 +477,45 @@ $$;
 revoke all on function public.marcar_clave_actualizada() from public;
 grant execute on function public.marcar_clave_actualizada() to authenticated;
 
+create or replace function public.es_administrador()
+returns boolean
+language sql
+security definer
+stable
+set search_path = public
+as $$
+  select exists (select 1 from public.perfiles_administradores where id = auth.uid());
+$$;
+
+create or replace function public.es_profesor()
+returns boolean
+language sql
+security definer
+stable
+set search_path = public
+as $$
+  select exists (select 1 from public.perfiles_profesores where id = auth.uid());
+$$;
+
+alter table public.perfiles enable row level security;
+alter table public.perfiles_administradores enable row level security;
+alter table public.perfiles_profesores enable row level security;
+alter table public.perfiles_acudientes enable row level security;
+alter table public.salones enable row level security;
+alter table public.grados enable row level security;
+alter table public.cursos enable row level security;
+alter table public.asignaturas enable row level security;
+alter table public.estudiantes enable row level security;
+alter table public.asignaciones_docentes enable row level security;
+alter table public.profesor_materias enable row level security;
+alter table public.horarios enable row level security;
+alter table public.configuracion_calificaciones enable row level security;
+alter table public.tareas enable row level security;
+alter table public.calificaciones enable row level security;
+alter table public.notificaciones enable row level security;
+alter table public.asistencias enable row level security;
+alter table public.apelaciones_calificaciones enable row level security;
+
 create policy "usuarios leen su perfil" on public.perfiles for select to authenticated using (id = auth.uid() or public.es_administrador());
 create policy "usuarios actualizan su propio perfil" on public.perfiles for update to authenticated using (id = auth.uid()) with check (id = auth.uid());
 create policy "administradores gestionan perfiles" on public.perfiles for all to authenticated using (public.es_administrador()) with check (public.es_administrador());
@@ -493,12 +647,6 @@ begin
     raise exception 'El número de documento (cédula) es obligatorio para crear el usuario.';
   end if;
 
-  -- Validar si el correo ya existe
-  if exists (select 1 from auth.users where lower(email) = v_clean_email) then
-    raise exception 'duplicate key value violates unique constraint "users_email_key"';
-  end if;
-
-  -- Validar documento único según el rol
   if p_role = 'guardian' and exists (select 1 from public.perfiles_acudientes where document_number = v_clean_doc) then
     raise exception 'duplicate key value violates unique constraint "perfiles_acudientes_document_number_key"';
   elsif p_role = 'teacher' and exists (select 1 from public.perfiles_profesores where document_number = v_clean_doc) then
@@ -588,8 +736,8 @@ begin
 end;
 $$;
 
-revoke all on function public.crear_usuario_por_admin(text, text, text, text, text) from public;
-grant execute on function public.crear_usuario_por_admin(text, text, text, text, text) to anon, authenticated, service_role;
+revoke all on function public.crear_usuario_por_admin(text, text, text, text, text) from public, anon;
+grant execute on function public.crear_usuario_por_admin(text, text, text, text, text) to authenticated, service_role;
 
 -- Permite a un administrador eliminar un usuario por completo
 create or replace function public.eliminar_usuario_por_admin(p_user_id uuid)
@@ -608,7 +756,8 @@ begin
 end;
 $$;
 
-grant execute on function public.eliminar_usuario_por_admin(uuid) to anon, authenticated, service_role;
+revoke all on function public.eliminar_usuario_por_admin(uuid) from public, anon;
+grant execute on function public.eliminar_usuario_por_admin(uuid) to authenticated, service_role;
 
 -- Permite a cualquier usuario actualizar su número de teléfono
 create or replace function public.actualizar_telefono_usuario(p_phone text)
@@ -633,6 +782,99 @@ $$;
 
 revoke all on function public.actualizar_telefono_usuario(text) from public;
 grant execute on function public.actualizar_telefono_usuario(text) to authenticated;
+
+-- Permite a cualquier usuario actualizar su correo electrónico con límite de 2 cambios por hora
+create or replace function public.actualizar_correo_usuario(p_email text)
+returns boolean
+language plpgsql
+security definer
+set search_path = public, auth
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_clean_email text := lower(trim(coalesce(p_email, '')));
+  v_current_email text;
+  v_meta jsonb;
+  v_now_epoch bigint := extract(epoch from now())::bigint;
+  v_recent_timestamps jsonb := '[]'::jsonb;
+  v_recent_count int := 0;
+  v_oldest_ts bigint := null;
+  v_wait_minutes int := 1;
+begin
+  if v_uid is null then
+    raise exception 'No autenticado';
+  end if;
+
+  if v_clean_email = '' or v_clean_email not like '%@%.%' then
+    raise exception 'Por favor ingresa un correo electrónico válido.';
+  end if;
+
+  select lower(trim(coalesce(p.email, u.email, ''))), coalesce(u.raw_user_meta_data, '{}'::jsonb)
+  into v_current_email, v_meta
+  from auth.users u
+  left join public.perfiles p on p.id = u.id
+  where u.id = v_uid;
+
+  if v_current_email = v_clean_email then
+    return true;
+  end if;
+
+  if exists (
+    select 1 from public.perfiles where lower(email) = v_clean_email and id <> v_uid
+  ) or exists (
+    select 1 from auth.users where lower(email) = v_clean_email and id <> v_uid
+  ) then
+    raise exception 'Este correo electrónico ya está registrado en otra cuenta.';
+  end if;
+
+  -- Evaluar historial de cambios en la última hora (3600 segundos), máximo 2 por hora
+  if jsonb_typeof(v_meta->'email_change_timestamps') = 'array' then
+    select
+      coalesce(jsonb_agg(ts order by ts), '[]'::jsonb),
+      count(*)::int,
+      min(ts)
+    into v_recent_timestamps, v_recent_count, v_oldest_ts
+    from (
+      select (elem::text)::bigint as ts
+      from jsonb_array_elements(v_meta->'email_change_timestamps') as elem
+      where elem::text ~ '^[0-9]+$'
+        and (v_now_epoch - (elem::text)::bigint) < 3600
+    ) recent;
+  end if;
+
+  if v_recent_count >= 2 then
+    v_wait_minutes := greatest(1, ceil((3600 - (v_now_epoch - coalesce(v_oldest_ts, v_now_epoch))) / 60.0)::int);
+    raise exception 'Por seguridad, solo puedes cambiar tu correo electrónico un máximo de 2 veces por hora. Intenta de nuevo en % min.', v_wait_minutes;
+  end if;
+
+  v_recent_timestamps := v_recent_timestamps || to_jsonb(v_now_epoch);
+
+  update auth.users
+  set
+    email = v_clean_email,
+    email_confirmed_at = coalesce(email_confirmed_at, now()),
+    email_change = '',
+    email_change_token_new = '',
+    raw_user_meta_data = jsonb_set(v_meta, '{email_change_timestamps}', v_recent_timestamps),
+    updated_at = now()
+  where id = v_uid;
+
+  update auth.identities
+  set
+    identity_data = jsonb_set(coalesce(identity_data, '{}'::jsonb), '{email}', to_jsonb(v_clean_email)),
+    updated_at = now()
+  where user_id = v_uid and provider = 'email';
+
+  update public.perfiles
+  set email = v_clean_email
+  where id = v_uid;
+
+  return true;
+end;
+$$;
+
+revoke all on function public.actualizar_correo_usuario(text) from public, anon;
+grant execute on function public.actualizar_correo_usuario(text) to authenticated, service_role;
 
 notify pgrst, 'reload schema';
 

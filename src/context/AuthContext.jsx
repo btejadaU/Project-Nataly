@@ -1,5 +1,18 @@
-import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
+import { setCancelledBiometricInSession } from '../services/biometricAuth';
+import {
+  ANDROID_LIFECYCLE_EVENT,
+  INACTIVITY_CHECK_INTERVAL,
+  INACTIVITY_TIME,
+  clearLastActivityTimestamp,
+  createInactivityController,
+  evaluateColdStartSession,
+  evaluateEmailChangeRateLimit,
+  recordEmailChangeAttempt,
+  writeLastActivityTimestamp
+} from '../utils/sessionInactivity';
+import Swal from '../utils/swal';
 
 const AuthContext = createContext(null);
 const roleTables = {
@@ -8,9 +21,7 @@ const roleTables = {
   guardian: 'perfiles_acudientes'
 };
 
-const INACTIVITY_TIME = 5 * 60 * 1000; // 5 minutos
-const INACTIVITY_CHECK_INTERVAL = 15 * 1000;
-const ACTIVITY_EVENTS = ['mousedown', 'keydown', 'touchstart', 'scroll', 'mousemove'];
+const ACTIVITY_EVENTS = ['mousedown', 'keydown', 'touchstart', 'scroll', 'mousemove', 'pointerdown'];
 const ACTIVITY_LISTENER_OPTIONS = { passive: true, capture: true };
 const PROFILE_MISSING_MESSAGE = 'La cuenta no tiene un perfil institucional asignado.';
 const PROFILE_LOAD_ERROR_MESSAGE = 'No se pudo cargar tu perfil institucional. Verifica tu conexión e intenta de nuevo.';
@@ -36,7 +47,6 @@ async function getRoleProfile(userId) {
 
 async function showInactivityNotice() {
   // Carga diferida: SweetAlert2 no forma parte del bundle inicial.
-  const { default: Swal } = await import('sweetalert2');
   Swal.fire({
     title: 'Sesión cerrada',
     text: 'La sesión se cerró automáticamente por inactividad.',
@@ -111,6 +121,33 @@ export function AuthProvider({ children }) {
 
     // onAuthStateChange emite INITIAL_SESSION al suscribirse, por lo que no hace falta getSession().
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, nextSession) => {
+      if (!nextSession?.user) {
+        clearLastActivityTimestamp();
+        setSession(null);
+        setTimeout(() => { loadProfile(null); }, 0);
+        return;
+      }
+
+      // Al arrancar la app (p. ej. tras cerrarla en Android), verificar si la sesión ya expiró por inactividad
+      if (event === 'INITIAL_SESSION') {
+        const { expired } = evaluateColdStartSession({ now: Date.now(), timeoutMs: INACTIVITY_TIME });
+        if (expired) {
+          clearLastActivityTimestamp();
+          setCancelledBiometricInSession(false);
+          loadedUserIdRef.current = null;
+          setSession(null);
+          setProfile(null);
+          setIsLoading(false);
+          setTimeout(() => {
+            supabase.auth.signOut().catch(() => undefined);
+            showInactivityNotice().catch(() => undefined);
+          }, 0);
+          return;
+        }
+      } else if (event === 'SIGNED_IN') {
+        writeLastActivityTimestamp(Date.now());
+      }
+
       setSession(nextSession);
       // Refrescos de token del mismo usuario no requieren volver a consultar el perfil.
       const sameUser = nextSession?.user && nextSession.user.id === loadedUserIdRef.current;
@@ -124,12 +161,12 @@ export function AuthProvider({ children }) {
     };
   }, []);
 
-  const reloadProfile = async () => {
-    if (session?.user) {
-      const { data } = await getRoleProfile(session.user.id);
+  const reloadProfile = useCallback(async () => {
+    if (sessionUserId) {
+      const { data } = await getRoleProfile(sessionUserId);
       if (data) setProfile(data);
     }
-  };
+  }, [sessionUserId]);
 
   // Sincronización en tiempo real para cambios en el perfil institucional
   useEffect(() => {
@@ -154,61 +191,101 @@ export function AuthProvider({ children }) {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [sessionUserId]);
+  }, [sessionUserId, reloadProfile]);
 
-  // Lógica de inactividad: Cierre de sesión automático tras 5 minutos de inactividad en PRIMER PLANO.
-  // Si la aplicación se minimiza o pasa a segundo plano (visibilityState === 'hidden'),
-  // el contador de inactividad se pausa para no cerrar la sesión mientras el usuario usa otra app o tiene la pantalla apagada.
+  // Lógica de inactividad unificada: Cierre de sesión automático tras 5 minutos de inactividad
+  // acumulada tanto en primer plano como en segundo plano, con pantalla apagada o con la app cerrada.
   useEffect(() => {
     if (!sessionUserId) return undefined;
 
-    let lastActivity = Date.now();
-    let hiddenSince = document.visibilityState === 'hidden' ? Date.now() : null;
-    let isSigningOut = false;
+    const controller = createInactivityController({
+      timeoutMs: INACTIVITY_TIME,
+      onExpire: async () => {
+        setCancelledBiometricInSession(false);
+        try {
+          await supabase?.auth.signOut();
+        } catch (err) {
+          console.error('Error al cerrar sesión por inactividad:', err);
+        }
+        showInactivityNotice().catch(() => undefined);
+      }
+    });
 
     const markActivity = () => {
-      if (document.visibilityState === 'visible') {
-        lastActivity = Date.now();
-      }
-    };
-
-    const checkInactivity = async () => {
-      // Nunca cerrar sesión mientras la app está en segundo plano o con pantalla apagada
-      if (isSigningOut || document.visibilityState === 'hidden') return;
-      if (Date.now() - lastActivity < INACTIVITY_TIME) return;
-
-      isSigningOut = true;
-      try {
-        await supabase?.auth.signOut();
-      } catch (err) {
-        console.error('Error al cerrar sesión por inactividad:', err);
-      }
-      showInactivityNotice().catch(() => undefined);
+      if (document.visibilityState === 'hidden') return;
+      controller.recordActivity();
     };
 
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
-        hiddenSince = Date.now();
+        controller.handlePauseOrBackground();
+        supabase?.auth.stopAutoRefresh?.();
       } else if (document.visibilityState === 'visible') {
-        // Descontar el tiempo que la app estuvo en segundo plano para que no cuente como inactividad
-        if (hiddenSince !== null) {
-          const timeInBackground = Date.now() - hiddenSince;
-          lastActivity += timeInBackground;
-          hiddenSince = null;
-        }
-        // Reanudar el auto-refresh del token de Supabase al volver a primer plano
-        supabase?.auth.startAutoRefresh?.();
-        checkInactivity();
+        controller.handleResumeOrForeground().then(expired => {
+          if (!expired) {
+            supabase?.auth.startAutoRefresh?.();
+          }
+        });
       }
     };
 
+    const handleAndroidLifecycleEvent = event => {
+      const isActive = event?.detail?.isActive;
+      if (isActive === false) {
+        controller.handlePauseOrBackground();
+        supabase?.auth.stopAutoRefresh?.();
+      } else if (isActive === true) {
+        controller.handleResumeOrForeground().then(expired => {
+          if (!expired) {
+            supabase?.auth.startAutoRefresh?.();
+          }
+        });
+      }
+    };
+
+    const handleWindowFocusOrShow = () => {
+      controller.handleResumeOrForeground().then(expired => {
+        if (!expired) {
+          supabase?.auth.startAutoRefresh?.();
+        }
+      });
+    };
+
+    const handleWindowPauseOrHide = () => {
+      controller.handlePauseOrBackground();
+    };
+
+    if (typeof window !== 'undefined') {
+      window.__handleAndroidLifecycleChange = isActive => {
+        handleAndroidLifecycleEvent({ detail: { isActive: Boolean(isActive) } });
+      };
+    }
+
     ACTIVITY_EVENTS.forEach(event => window.addEventListener(event, markActivity, ACTIVITY_LISTENER_OPTIONS));
     document.addEventListener('visibilitychange', handleVisibilityChange);
-    const intervalId = setInterval(checkInactivity, INACTIVITY_CHECK_INTERVAL);
+    window.addEventListener(ANDROID_LIFECYCLE_EVENT, handleAndroidLifecycleEvent);
+    window.addEventListener('focus', handleWindowFocusOrShow);
+    window.addEventListener('pageshow', handleWindowFocusOrShow);
+    window.addEventListener('pagehide', handleWindowPauseOrHide);
+    window.addEventListener('beforeunload', handleWindowPauseOrHide);
+
+    // Evaluar inmediatamente al montar por si el tiempo ya se agotó antes de hidratar
+    controller.checkInactivity();
+    const intervalId = setInterval(() => {
+      controller.checkInactivity();
+    }, INACTIVITY_CHECK_INTERVAL);
 
     return () => {
       ACTIVITY_EVENTS.forEach(event => window.removeEventListener(event, markActivity, ACTIVITY_LISTENER_OPTIONS));
       document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener(ANDROID_LIFECYCLE_EVENT, handleAndroidLifecycleEvent);
+      window.removeEventListener('focus', handleWindowFocusOrShow);
+      window.removeEventListener('pageshow', handleWindowFocusOrShow);
+      window.removeEventListener('pagehide', handleWindowPauseOrHide);
+      window.removeEventListener('beforeunload', handleWindowPauseOrHide);
+      if (typeof window !== 'undefined' && window.__handleAndroidLifecycleChange) {
+        delete window.__handleAndroidLifecycleChange;
+      }
       clearInterval(intervalId);
     };
   }, [sessionUserId]);
@@ -216,7 +293,8 @@ export function AuthProvider({ children }) {
   const signIn = async ({ role, identifier, password }) => {
     if (!supabase) return notConfiguredError();
     setAuthError('');
-    let email = (identifier || '').trim();
+    const rawIdentifier = (identifier || '').trim();
+    let email = rawIdentifier;
 
     if (!email.includes('@')) {
       // 1. Intentar resolver con la función unificada (docente, acudiente o admin)
@@ -235,16 +313,53 @@ export function AuthProvider({ children }) {
       } else if (universalError) {
         return { error: universalError };
       }
+    } else {
+      // Si ingresó un correo personalizado, consultar también el resolvedor por si difiere del correo base en auth.users
+      const { data: resolvedByEmail } = await supabase.rpc('resolver_identificador_login', {
+        login_identifier: email,
+        login_role: role
+      });
+      if (resolvedByEmail?.[0]?.email) {
+        email = resolvedByEmail[0].email;
+      }
     }
     if (!email) return { error: new Error('No encontramos una cuenta asociada a ese número de documento o correo.') };
 
-    const result = await supabase.auth.signInWithPassword({ email, password });
-    if (result.error) return result;
+    writeLastActivityTimestamp(Date.now());
+    let result = await supabase.auth.signInWithPassword({ email, password });
+
+    // Fallback: si el correo en public.perfiles se actualizó sin que la función RPC en BD haya sincronizado auth.users aún
+    if (result.error) {
+      try {
+        const aliasMap = JSON.parse(localStorage.getItem('nataly_auth_email_aliases') || '{}');
+        const fallbackAuthEmail =
+          aliasMap[rawIdentifier.toLowerCase()] ||
+          aliasMap[email.toLowerCase()] ||
+          (rawIdentifier.includes('@') ? rawIdentifier.toLowerCase() : null);
+
+        if (fallbackAuthEmail && fallbackAuthEmail.toLowerCase() !== email.toLowerCase()) {
+          const retryResult = await supabase.auth.signInWithPassword({ email: fallbackAuthEmail, password });
+          if (!retryResult.error) {
+            result = retryResult;
+          }
+        }
+      } catch {
+        // Ignorar errores de lectura de alias local
+      }
+    }
+
+    if (result.error) {
+      clearLastActivityTimestamp();
+      return result;
+    }
     const roleResult = await getRoleProfile(result.data.user.id);
     if (roleResult.error || roleResult.data?.role !== role) {
+      clearLastActivityTimestamp();
       await supabase.auth.signOut();
       return { error: new Error('El rol elegido no coincide con el perfil de la cuenta.') };
     }
+    writeLastActivityTimestamp(Date.now());
+    setCancelledBiometricInSession(false);
     return result;
   };
 
@@ -319,22 +434,64 @@ export function AuthProvider({ children }) {
       return { error: new Error('Por favor ingresa un correo electrónico válido.') };
     }
 
-    // 1. Actualizar en Supabase Auth
-    const { data: authData, error: updateError } = await supabase.auth.updateUser({ email: cleanEmail });
-    if (updateError) return { error: updateError };
-
-    // 2. Actualizar en la tabla pública perfiles
-    const { error: profileError } = await supabase
-      .from('perfiles')
-      .update({ email: cleanEmail })
-      .eq('id', session?.user?.id);
-
-    if (profileError) {
-      console.warn('Advertencia al sincronizar perfiles:', profileError);
+    const targetUserId = session?.user?.id || profile?.id;
+    if (cleanEmail === profile?.email?.trim()?.toLowerCase()) {
+      return { success: true, user: session?.user };
     }
 
+    // Validar límite de 2 cambios de correo por hora por usuario
+    const rateCheck = evaluateEmailChangeRateLimit({ userId: targetUserId });
+    if (!rateCheck.allowed) {
+      return { error: new Error(rateCheck.message) };
+    }
+
+    // 1. Intentar actualizar vía RPC SECURITY DEFINER (actualiza auth.users, auth.identities y public.perfiles
+    // de forma atómica con límite de 2 cambios por hora y sin disparar envíos SMTP)
+    const { error: rpcError } = await supabase.rpc('actualizar_correo_usuario', { p_email: cleanEmail });
+
+    if (rpcError) {
+      const rpcMsg = String(rpcError.message || '');
+      const rpcMsgLower = rpcMsg.toLowerCase();
+      if (rpcMsgLower.includes('2 veces por hora') || rpcMsgLower.includes('máximo de')) {
+        return { error: new Error(rpcMsg) };
+      }
+      if (rpcMsgLower.includes('ya está registrado') || rpcMsgLower.includes('duplicate') || rpcError.code === '23505') {
+        return { error: new Error('Este correo electrónico ya está registrado en otra cuenta.') };
+      }
+
+      // 2. Fallback directo en public.perfiles si la función RPC aún no ha sido ejecutada en Supabase
+      const { error: profileError } = await supabase
+        .from('perfiles')
+        .update({ email: cleanEmail })
+        .eq('id', session?.user?.id);
+
+      if (profileError) {
+        const profMsg = String(profileError.message || '').toLowerCase();
+        if (profMsg.includes('duplicate') || profileError.code === '23505') {
+          return { error: new Error('Este correo electrónico ya está registrado en otra cuenta.') };
+        }
+        return { error: new Error('No se pudo actualizar el correo electrónico. Intenta nuevamente.') };
+      }
+
+      // Preservar alias hacia el correo base de auth.users por si aún no se ha corrido la migración SQL
+      try {
+        const currentAuthEmail = session?.user?.email;
+        if (currentAuthEmail) {
+          const aliasMap = JSON.parse(localStorage.getItem('nataly_auth_email_aliases') || '{}');
+          aliasMap[cleanEmail] = currentAuthEmail;
+          if (profile?.document_number) {
+            aliasMap[String(profile.document_number).trim().toLowerCase()] = currentAuthEmail;
+          }
+          localStorage.setItem('nataly_auth_email_aliases', JSON.stringify(aliasMap));
+        }
+      } catch {
+        // Ignorar errores de almacenamiento local
+      }
+    }
+
+    recordEmailChangeAttempt({ userId: targetUserId });
     setProfile(prev => prev ? { ...prev, email: cleanEmail } : prev);
-    return { success: true, user: authData?.user };
+    return { success: true, user: session?.user };
   };
 
   const updatePhone = async (newPhone) => {
@@ -360,7 +517,11 @@ export function AuthProvider({ children }) {
     return { success: true };
   };
 
-  const signOut = () => supabase?.auth.signOut();
+  const signOut = () => {
+    clearLastActivityTimestamp();
+    setCancelledBiometricInSession(false);
+    return supabase?.auth.signOut();
+  };
 
   return <AuthContext.Provider value={{ session, profile, role: profile?.role || null, isLoading, authError, isSupabaseConfigured, signIn, signOut, completePasswordChange, updatePassword, updateEmail, updatePhone, reloadProfile }}>{children}</AuthContext.Provider>;
 }

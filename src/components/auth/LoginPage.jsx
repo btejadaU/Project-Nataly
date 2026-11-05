@@ -190,6 +190,8 @@ export default function LoginPage() {
       isMounted = false;
       if (autoTimer) clearTimeout(autoTimer);
     };
+    // Solo se ejecuta una vez al montar LoginPage
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {

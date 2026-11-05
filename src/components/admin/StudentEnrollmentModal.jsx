@@ -1,4 +1,4 @@
-import React, { useState, useId } from 'react';
+import React, { useState, useEffect, useId } from 'react';
 import {
   UserPlus,
   X,
@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { supabase } from '../../lib/supabase';
-import Swal from 'sweetalert2';
+import Swal from '../../utils/swal';
 import { generateStudentCode } from '../../utils/studentCode';
 import { escapeHtml } from '../../utils/formatters';
 
@@ -51,15 +51,13 @@ export default function StudentEnrollmentModal({ isOpen, onClose, onEnrolled }) 
   const activeCourseId = selectedCourseId || grades[0]?.id || '';
 
   // Asignar código estudiantil automáticamente según el curso seleccionado
-  const [prevCourseKey, setPrevCourseKey] = useState(() => `${isOpen}-${activeCourseId}`);
-  const courseKey = `${isOpen}-${activeCourseId}`;
-  if (prevCourseKey !== courseKey) {
-    setPrevCourseKey(courseKey);
+  useEffect(() => {
     if (isOpen) {
       const course = grades.find(g => g.id === activeCourseId) || grades[0];
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setStudentCode(generateStudentCode(course, students));
     }
-  }
+  }, [isOpen, activeCourseId, grades, students]);
 
   if (!isOpen) return null;
 

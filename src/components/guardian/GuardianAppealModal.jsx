@@ -1,6 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { X, AlertCircle, Send, BookOpen, User, Award } from 'lucide-react';
+import { X, AlertCircle, Send, BookOpen, User } from 'lucide-react';
+import { useApp } from '../../context/AppContext';
+import {
+  formatInstitutionalGrade,
+  isPassingInstitutionalGrade,
+  getInstitutionalScaleLabel
+} from '../../utils/gradeMask';
 import { useScrollLock } from '../../utils/useScrollLock';
 
 export default function GuardianAppealModal({
@@ -11,6 +17,7 @@ export default function GuardianAppealModal({
   onSubmit
 }) {
   useScrollLock(isOpen);
+  const { gradingSettings } = useApp();
 
   const [reason, setReason] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
@@ -18,6 +25,7 @@ export default function GuardianAppealModal({
 
   useEffect(() => {
     if (isOpen) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setReason('');
       setErrorMsg('');
       setIsSubmitting(false);
@@ -43,9 +51,16 @@ export default function GuardianAppealModal({
   if (!isOpen || !task) return null;
 
   const studentGrade = task.studentGrade || task.studentGrades?.[student?.id] || {};
-  const currentScore = studentGrade.score !== null && studentGrade.score !== undefined
-    ? Number(studentGrade.score).toFixed(1)
-    : '—';
+  const currentScore = formatInstitutionalGrade(
+    studentGrade.score,
+    gradingSettings,
+    studentGrade.letterGrade
+  );
+  const isPassing = isPassingInstitutionalGrade(
+    studentGrade.score,
+    gradingSettings,
+    studentGrade.letterGrade
+  );
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -136,10 +151,12 @@ export default function GuardianAppealModal({
             <div className="text-right shrink-0 bg-white px-3.5 py-2 rounded-2xl border border-purple-200/80 shadow-2xs">
               <span className="text-[10px] uppercase font-bold text-slate-400 block">Nota Actual</span>
               <div className="flex items-baseline gap-1 justify-end">
-                <span className={`text-2xl font-black ${Number(currentScore) < 3 ? 'text-rose-700' : 'text-emerald-700'}`}>
+                <span className={`text-2xl font-black ${!isPassing ? 'text-rose-700' : 'text-emerald-700'}`}>
                   {currentScore}
                 </span>
-                <span className="text-xs font-semibold text-slate-400">/ 5.0</span>
+                <span className="text-xs font-semibold text-slate-400">
+                  {getInstitutionalScaleLabel(gradingSettings, 'slash')}
+                </span>
               </div>
             </div>
           </div>

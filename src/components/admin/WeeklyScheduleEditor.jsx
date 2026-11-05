@@ -13,7 +13,7 @@ import {
   Coffee,
   Minus
 } from 'lucide-react';
-import Swal from 'sweetalert2';
+import Swal from '../../utils/swal';
 import { useApp } from '../../context/AppContext';
 import AdminBanner from './AdminBanner';
 import {
@@ -35,8 +35,13 @@ const DAYS_CONFIG = [
   { id: 6, name: 'Sábado', short: 'Sáb' }
 ];
 
-function readSavedCourseConfig(courseId) {
-  if (!courseId || typeof localStorage === 'undefined') return null;
+function readSavedCourseConfig(courseId, courses = []) {
+  if (!courseId) return null;
+  const remoteCourse = Array.isArray(courses) ? courses.find(c => c.id === courseId) : null;
+  if (remoteCourse?.scheduleConfig && typeof remoteCourse.scheduleConfig === 'object') {
+    return remoteCourse.scheduleConfig;
+  }
+  if (typeof localStorage === 'undefined') return null;
   try {
     const saved = localStorage.getItem(`schedule_config_${courseId}`);
     return saved ? JSON.parse(saved) : null;
@@ -56,6 +61,7 @@ export default function WeeklyScheduleEditor({ onNavigateToTeachers }) {
     teacherAssignments,
     saveScheduleBlock,
     deleteScheduleBlock,
+    saveCourseScheduleConfig,
     navigateAdmin
   } = useApp();
 
@@ -65,17 +71,17 @@ export default function WeeklyScheduleEditor({ onNavigateToTeachers }) {
   const [includeSaturday, setIncludeSaturday] = useState(false);
 
   // 1. Configuración dinámica de jornada: Hora de inicio y número de franjas base
-  const [startHour, setStartHour] = useState(() => readSavedCourseConfig(initialCourseId)?.startHour || '07:00');
-  const [totalSlots, setTotalSlots] = useState(() => readSavedCourseConfig(initialCourseId)?.totalSlots || 6);
+  const [startHour, setStartHour] = useState(() => readSavedCourseConfig(initialCourseId, grades)?.startHour || '07:00');
+  const [totalSlots, setTotalSlots] = useState(() => readSavedCourseConfig(initialCourseId, grades)?.totalSlots || 6);
   // Lista de recesos flexibles: [{ slotIndex: number, duration: number }]
   const [breaks, setBreaks] = useState(() => {
-    const savedBreaks = readSavedCourseConfig(initialCourseId)?.breaks;
+    const savedBreaks = readSavedCourseConfig(initialCourseId, grades)?.breaks;
     return Array.isArray(savedBreaks) ? savedBreaks : [];
   });
 
   const handleSelectCourse = (newCourseId) => {
     setSelectedCourseId(newCourseId);
-    const parsed = readSavedCourseConfig(newCourseId);
+    const parsed = readSavedCourseConfig(newCourseId, grades);
     if (parsed) {
       if (parsed.startHour) setStartHour(parsed.startHour);
       if (parsed.totalSlots) setTotalSlots(parsed.totalSlots);
@@ -111,15 +117,14 @@ export default function WeeklyScheduleEditor({ onNavigateToTeachers }) {
 
   const persistConfig = (newStartHour, newTotalSlots, newBreaks) => {
     if (!selectedCourseId) return;
+    const nextConfig = {
+      startHour: newStartHour,
+      totalSlots: newTotalSlots,
+      breaks: newBreaks
+    };
     const configKey = `schedule_config_${selectedCourseId}`;
-    localStorage.setItem(
-      configKey,
-      JSON.stringify({
-        startHour: newStartHour,
-        totalSlots: newTotalSlots,
-        breaks: newBreaks
-      })
-    );
+    localStorage.setItem(configKey, JSON.stringify(nextConfig));
+    saveCourseScheduleConfig?.(selectedCourseId, nextConfig);
   };
 
   const scrollContainerRef = useRef(null);

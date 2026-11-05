@@ -7,8 +7,7 @@ import {
   filterScheduleBlocks,
   buildWeeklyScheduleGrid,
   mergeMasterSchedule,
-  MASTER_SCHEDULE_STORAGE_KEY,
-  DAYS_CONFIG
+  MASTER_SCHEDULE_STORAGE_KEY
 } from '../src/services/masterScheduleService.js';
 
 describe('Centralized Master Schedule Synchronization Engine', () => {
@@ -346,6 +345,49 @@ describe('Centralized Master Schedule Synchronization Engine', () => {
       assert.equal(resultsByDay[2].periods.length, 0, 'Miércoles must be empty');
       assert.equal(resultsByDay[3].periods.length, 0, 'Jueves must be empty');
       assert.equal(resultsByDay[4].periods.length, 0, 'Viernes must be empty');
+    });
+
+    it('prunes deleted remote UUID blocks from localStorage while keeping unsynced local sched-* blocks', () => {
+      const localCachedBlocks = [
+        {
+          id: '11111111-2222-4333-8444-555555555555',
+          class_group_id: 'septimo-a',
+          subject_id: 'mat-1',
+          day_of_week: 1,
+          start_time: '08:00:00',
+          end_time: '09:00:00'
+        },
+        {
+          id: 'sched-offline-draft-1',
+          class_group_id: 'septimo-a',
+          subject_id: 'esp-1',
+          day_of_week: 2,
+          start_time: '10:00:00',
+          end_time: '11:00:00'
+        }
+      ];
+
+      // En el servidor, el bloque UUID 11111111-... fue eliminado y solo existe otro bloque remoto
+      const remoteBlocks = [
+        {
+          id: '99999999-2222-4333-8444-555555555555',
+          class_group_id: 'septimo-a',
+          subject_id: 'cie-1',
+          day_of_week: 3,
+          start_time: '09:00:00',
+          end_time: '10:00:00'
+        }
+      ];
+
+      const merged = mergeMasterSchedule(remoteBlocks, localCachedBlocks);
+      assert.equal(merged.length, 2);
+      assert.equal(
+        merged.some(b => b.id === '11111111-2222-4333-8444-555555555555'),
+        false,
+        'Deleted remote UUID block must not resurrect from localStorage'
+      );
+      assert.equal(merged.some(b => b.id === '99999999-2222-4333-8444-555555555555'), true);
+      assert.equal(merged.some(b => b.id === 'sched-offline-draft-1'), true);
     });
   });
 });

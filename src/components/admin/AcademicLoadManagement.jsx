@@ -17,7 +17,7 @@ import {
   X,
   Check
 } from 'lucide-react';
-import Swal from 'sweetalert2';
+import Swal from '../../utils/swal';
 import { supabase } from '../../lib/supabase';
 import { useApp } from '../../context/AppContext';
 import AdminBanner, { BannerTabs } from './AdminBanner';
@@ -190,7 +190,7 @@ export default function AcademicLoadManagement() {
         ? teacherFormData.email.trim().toLowerCase()
         : `profesor.${teacherFormData.documentNumber.trim()}@colegioejemplo.edu.co`;
 
-      const { error: rpcError } = await supabase.rpc('crear_usuario_por_admin', {
+      const { data: createdTeacherId, error: rpcError } = await supabase.rpc('crear_usuario_por_admin', {
         p_full_name: teacherFormData.fullName.trim(),
         p_email: generatedEmail,
         p_document_number: teacherFormData.documentNumber.trim(),
@@ -200,15 +200,9 @@ export default function AcademicLoadManagement() {
 
       if (rpcError) throw rpcError;
 
-      await loadData();
-
-      if (teacherFormData.selectedSubjectIds?.length > 0) {
-        const created = teachers.find(
-          t => t.documentNumber === teacherFormData.documentNumber.trim() || t.email === generatedEmail
-        );
-        if (created) {
-          await saveTeacherSubjects(created.id, teacherFormData.selectedSubjectIds);
-        }
+      // Usar el UUID devuelto por el RPC: `teachers` en este closure aún no incluye al nuevo docente
+      if (createdTeacherId && teacherFormData.selectedSubjectIds?.length > 0) {
+        await saveTeacherSubjects(createdTeacherId, teacherFormData.selectedSubjectIds);
       }
 
       await loadData();

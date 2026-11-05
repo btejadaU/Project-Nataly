@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { X, BookOpen, Plus, Calendar, FileText, LoaderCircle } from 'lucide-react';
 import { toLocalISODate } from '../../utils/formatters';
+import { useScrollLock } from '../../utils/useScrollLock';
 
 export default function TeacherNewTaskModal({
   isOpen,
@@ -9,6 +10,7 @@ export default function TeacherNewTaskModal({
   currentClass,
   onCreateTask
 }) {
+  useScrollLock(isOpen);
   const [title, setTitle] = useState('');
   const [dueDate, setDueDate] = useState('');
   const [description, setDescription] = useState('');
@@ -16,6 +18,7 @@ export default function TeacherNewTaskModal({
 
   useEffect(() => {
     if (isOpen) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setTitle('');
       setDueDate('');
       setDescription('');
@@ -33,12 +36,9 @@ export default function TeacherNewTaskModal({
       }
     };
 
-    const originalOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
     window.addEventListener('keydown', handleKeyDown);
 
     return () => {
-      document.body.style.overflow = originalOverflow;
       window.removeEventListener('keydown', handleKeyDown);
     };
   }, [isOpen, onClose]);

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { KeyRound, ShieldAlert, CheckCircle2, Eye, EyeOff, LoaderCircle, LogOut } from 'lucide-react';
-import Swal from 'sweetalert2';
+import Swal from '../../utils/swal';
 import { useAuth } from '../../context/AuthContext';
 import {
   checkBiometricStatus,

@@ -1,7 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { APPEAL_STATUS } from '../src/utils/appealsStorage.js';
-import { formatOneFiveGrade } from '../src/utils/gradeMask.js';
+import {
+  formatOneFiveGrade,
+  formatInstitutionalGrade,
+  isPassingInstitutionalGrade,
+  getInstitutionalScaleLabel
+} from '../src/utils/gradeMask.js';
 
 // Replicar lógica pura de evaluación y reglas de TeacherGradingModal
 function evaluateGrade(scoreVal, format = 'one_five', passingValue = 3.0, minNumeric = 0) {
@@ -60,7 +65,7 @@ function checkBatchSaveButtonEnabled({ courseStudents, draftGrades, format, pass
   });
 }
 
-function resolveStudentLockAndResend({ studentId, taskStatus, studentGrades, appealStatus, reSubmittedStudents = {} }) {
+function resolveStudentLockAndResend({ studentId, taskStatus, appealStatus, reSubmittedStudents = {} }) {
   const isTaskBatchSaved =
     taskStatus === 'Calificada y Notificada' ||
     taskStatus === 'notified';
@@ -414,5 +419,28 @@ test('TeacherGradingModal: score blur clamping preserves notes and formats corre
   // Caracteres inválidos
   assert.equal(formatOnBlur('.'), '');
   assert.equal(formatOnBlur(''), '');
+});
+
+test('Institutional grade formatting and passing thresholds support one_five, zero_hundred, and a_f scales', () => {
+  const oneFiveSettings = { format: 'one_five', passingValue: 3.0 };
+  const zeroHundredSettings = { format: 'zero_hundred', passingValue: 60 };
+  const letterSettings = { format: 'a_f', passingValue: 3.0 };
+
+  assert.equal(formatInstitutionalGrade(4.2, oneFiveSettings), '4.2');
+  assert.equal(isPassingInstitutionalGrade(2.9, oneFiveSettings), false);
+  assert.equal(isPassingInstitutionalGrade(3.0, oneFiveSettings), true);
+  assert.equal(getInstitutionalScaleLabel(oneFiveSettings, 'slash'), '/ 5.0');
+
+  assert.equal(formatInstitutionalGrade(85, zeroHundredSettings), '85');
+  assert.equal(isPassingInstitutionalGrade(59, zeroHundredSettings), false);
+  assert.equal(isPassingInstitutionalGrade(60, zeroHundredSettings), true);
+  assert.equal(getInstitutionalScaleLabel(zeroHundredSettings, 'sobre'), 'sobre 100');
+
+  assert.equal(formatInstitutionalGrade(4.8, letterSettings), 'A');
+  assert.equal(formatInstitutionalGrade(3.2, letterSettings), 'C');
+  assert.equal(formatInstitutionalGrade(1.5, letterSettings), 'F');
+  assert.equal(isPassingInstitutionalGrade(2.0, letterSettings, 'D'), false);
+  assert.equal(isPassingInstitutionalGrade(4.0, letterSettings, 'B'), true);
+  assert.equal(getInstitutionalScaleLabel(letterSettings, 'sobre'), 'Escala A-F');
 });
 

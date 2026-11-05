@@ -5,13 +5,15 @@ import { buildAppData, buildAlertsList, createTaskLookups, mapTask, inferNotific
 import { getReadAlertIds, saveReadAlertId, saveMultipleReadAlertIds } from '../utils/notificationsStorage';
 import { countBy, indexBy } from '../utils/collections';
 import { toLocalISODate } from '../utils/formatters';
+import { formatInstitutionalGrade, getInstitutionalScaleLabel } from '../utils/gradeMask';
 import {
   APPEAL_STATUS,
   loadLocalAppeals,
   saveLocalAppeals,
   fetchAppealsFromSupabase,
   persistAppealToSupabase,
-  normalizeAppeal
+  normalizeAppeal,
+  mergeAppeals
 } from '../utils/appealsStorage';
 import {
   loadLocalMasterSchedule,
@@ -34,7 +36,7 @@ import {
   setDeclinedBiometricPrompt,
   consumePendingBiometricCredentials
 } from '../services/biometricAuth';
-import Swal from 'sweetalert2';
+import Swal from '../utils/swal';
 
 const AppContext = createContext();
 
@@ -62,7 +64,9 @@ export function AppProvider({ children }) {
   const [schedule, setSchedule] = useState([]);
   const [rawHorarios, setRawHorarios] = useState(() => loadLocalMasterSchedule());
   const rawHorariosRef = useRef(rawHorarios);
-  rawHorariosRef.current = rawHorarios;
+  useEffect(() => {
+    rawHorariosRef.current = rawHorarios;
+  }, [rawHorarios]);
   const [tasks, setTasks] = useState([]);
   const [teacherAssignments, setTeacherAssignments] = useState([]);
   const [inAppAlerts, setInAppAlerts] = useState([]);
@@ -243,7 +247,9 @@ export function AppProvider({ children }) {
         supabase.from('perfiles_acudientes').select('*'),
         supabase.from('configuracion_calificaciones').select('*').eq('id', true).maybeSingle(),
         supabase.from('asistencias').select('*').order('date', { ascending: false }),
-        supabase.from('profesor_materias').select('*').then(res => (res.error ? { data: [] } : res)).catch(() => ({ data: [] }))
+        supabase.from('profesor_materias').select('*').then(res => (res.error ? { data: [] } : res)).catch(() => ({ data: [] })),
+        // Apelaciones en el mismo lote paralelo (antes era una consulta en cascada posterior)
+        fetchAppealsFromSupabase(supabase)
       ]);
       if (isStale()) return;
       const failed = firstError(results.slice(0, 16));
@@ -252,24 +258,13 @@ export function AppProvider({ children }) {
         return;
       }
 
-      const [salonResult, gradoResult, courseResult, subjectResult, profileResult, studentResult, assignmentResult, scheduleResult, taskResult, gradeResult, notificationResult, adminRoleResult, teacherRoleResult, guardianRoleResult, gradingResult, attendanceResult, teacherSubjectsResult] = results;
+      const [salonResult, gradoResult, courseResult, subjectResult, profileResult, studentResult, assignmentResult, scheduleResult, taskResult, gradeResult, notificationResult, adminRoleResult, teacherRoleResult, guardianRoleResult, gradingResult, attendanceResult, teacherSubjectsResult, remoteAppeals] = results;
 
       profilesRef.current = profileResult.data || [];
       assignmentsRef.current = assignmentResult.data || [];
 
-      // Cargar y unificar apelaciones (remotas de Supabase + locales de fallback)
-      const localAppeals = loadLocalAppeals();
-      const remoteAppeals = await fetchAppealsFromSupabase(supabase);
-      const mergedAppealsMap = new Map();
-      for (const a of localAppeals) {
-        mergedAppealsMap.set(a.id, a);
-      }
-      if (remoteAppeals) {
-        for (const a of remoteAppeals) {
-          mergedAppealsMap.set(a.id, a);
-        }
-      }
-      const loadedAppeals = Array.from(mergedAppealsMap.values());
+      // Unificar apelaciones (remotas de Supabase + locales optimistas) por tarea:estudiante
+      const loadedAppeals = mergeAppeals(loadLocalAppeals(), remoteAppeals);
       setAppeals(loadedAppeals);
 
       const data = buildAppData({
@@ -445,13 +440,7 @@ export function AppProvider({ children }) {
 
       if (!isMountedRef.current) return;
 
-      const localAppeals = loadLocalAppeals();
-      const mergedAppealsMap = new Map();
-      for (const a of localAppeals) mergedAppealsMap.set(a.id, a);
-      if (remoteAppeals) {
-        for (const a of remoteAppeals) mergedAppealsMap.set(a.id, a);
-      }
-      const loadedAppeals = Array.from(mergedAppealsMap.values());
+      const loadedAppeals = mergeAppeals(loadLocalAppeals(), remoteAppeals);
       setAppeals(loadedAppeals);
       appealsRef.current = loadedAppeals;
 
@@ -496,7 +485,7 @@ export function AppProvider({ children }) {
     } catch (err) {
       console.warn('Error en sincronización académica en tiempo real:', err);
     }
-  }, [authenticatedRole]);
+  }, [authenticatedRole, profileId]);
 
   // Debounce para mitigar ráfagas de eventos Postgres (ej. guardado de notas en lote)
   const triggerDebouncedReload = useCallback(() => {
@@ -567,12 +556,26 @@ export function AppProvider({ children }) {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'estudiantes' }, () => {
         loadData();
       })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'horarios' }, () => {
+        loadData();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'asignaciones_docentes' }, () => {
+        loadData();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'cursos' }, () => {
+        loadData();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'configuracion_calificaciones' }, () => {
+        loadData();
+      })
       .subscribe();
 
-    // Sondeo de respaldo periódico (cada 15s) y al enfocar pestaña
+    // Sondeo de respaldo (Realtime ya cubre los cambios): cada 60s y solo con la pestaña visible
     const interval = setInterval(() => {
-      triggerDebouncedReload();
-    }, 15000);
+      if (document.visibilityState === 'visible') {
+        triggerDebouncedReload();
+      }
+    }, 60000);
 
     const onWindowFocus = () => {
       triggerDebouncedReload();
@@ -604,8 +607,7 @@ export function AppProvider({ children }) {
       assignment_id: taskId,
       student_id: studentId,
       score: merged.score ?? null,
-      teacher_note: merged.teacherNote ?? '',
-      ai_message: merged.aiMessage ?? ''
+      teacher_note: merged.teacherNote ?? ''
     }, { onConflict: 'assignment_id,student_id' }).select().single();
     if (error) throw error;
     return data;
@@ -800,7 +802,6 @@ export function AppProvider({ children }) {
         score: isNaN(scoreNum) ? null : scoreNum,
         letter_grade: data.letterGrade || (typeof data.score === 'string' && ['A', 'B', 'C', 'D', 'F'].includes(data.score.toUpperCase()) ? data.score.toUpperCase() : null),
         teacher_note: data.teacherNote || '',
-        ai_message: '',
         is_notified: true,
         notified_at: nowIso,
         is_read: false
@@ -833,7 +834,6 @@ export function AppProvider({ children }) {
           score: isNaN(scoreNum) ? null : scoreNum,
           letterGrade: data.letterGrade || (typeof data.score === 'string' && ['A', 'B', 'C', 'D', 'F'].includes(data.score.toUpperCase()) ? data.score.toUpperCase() : null),
           teacherNote: data.teacherNote || '',
-          aiMessage: '',
           isNotified: true,
           notifiedAt: nowIso
         };
@@ -850,10 +850,15 @@ export function AppProvider({ children }) {
       const student = studentsRef.current.find(s => s.id === studentId);
       if (!student || !student.guardianId) continue;
 
-      const isLetter = typeof data.score === 'string' && ['A', 'B', 'C', 'D', 'F'].includes(data.score.toUpperCase());
-      const formattedScore = isLetter
-        ? data.score.toUpperCase()
-        : Number(data.score).toFixed(1);
+      const formattedScore = formatInstitutionalGrade(
+        data.score,
+        gradingSettings,
+        data.letterGrade
+      );
+      const scaleSuffix =
+        gradingSettings?.format === 'a_f'
+          ? ''
+          : ` ${getInstitutionalScaleLabel(gradingSettings, 'slash')}`;
       const studentFirst = student.name.split(' ')[0];
       const noteSuffix = data.teacherNote?.trim() ? ` Observación del docente: "${data.teacherNote.trim()}".` : '';
 
@@ -861,8 +866,8 @@ export function AppProvider({ children }) {
         recipient_id: student.guardianId,
         student_id: studentId,
         assignment_id: taskId,
-        title: `Calificación: ${task.subjectName}`,
-        message: `Se registró la nota de ${formattedScore} para ${studentFirst} en la actividad "${task.title}".${noteSuffix}`,
+        title: `Nueva Calificación: ${task.subjectName}`,
+        message: `El docente ha calificado la actividad "${task.title}" de ${studentFirst}. Nota obtenida: ${formattedScore}${scaleSuffix}.${noteSuffix}`,
         is_read: false
       });
     }
@@ -889,83 +894,6 @@ export function AppProvider({ children }) {
 
     await refreshAlerts();
     return savedData;
-  };
-
-  const disputeGrade = async ({ taskId, studentId, reason }) => {
-    const student = studentsRef.current.find(s => s.id === studentId);
-    const task = tasksRef.current.find(t => t.id === taskId);
-    if (!task) throw new Error('Actividad no encontrada');
-
-    const existingAppeal = appealsRef.current.find(a =>
-      (a.taskId === taskId || a.assignment_id === taskId) &&
-      (a.studentId === studentId || a.student_id === studentId)
-    ) || task.studentGrades?.[studentId]?.appeal;
-    if (existingAppeal) {
-      throw new Error('Esta actividad ya cuenta con una solicitud de revisión registrada previamente.');
-    }
-
-    const studentFirst = student ? student.name.split(' ')[0] : 'Estudiante';
-    const disputeMessage = `El acudiente de ${student?.name || studentFirst} (${student?.guardianName || 'Acudiente'}) manifestó inconformidad con la nota en "${task.title}" (${task.subjectName}). Motivo: "${reason}".`;
-    const notifTitle = `Inconformidad de nota: ${studentFirst} - ${task.title}`;
-
-    const recipients = [];
-    if (task?.teacherId) recipients.push(task.teacherId);
-    if (student?.guardianId && !recipients.includes(student.guardianId)) recipients.push(student.guardianId);
-
-    const insertedAlerts = [];
-    for (const recId of recipients) {
-      const notifId = crypto.randomUUID();
-      const notifPayload = {
-        id: notifId,
-        recipient_id: recId,
-        student_id: studentId,
-        assignment_id: taskId,
-        title: notifTitle,
-        message: disputeMessage,
-        is_read: false
-      };
-      if (supabase) {
-        try {
-          const { error: notifErr } = await supabase.from('notificaciones').insert(notifPayload);
-          if (notifErr) {
-            console.warn('Aviso al insertar notificación de disputa:', notifErr.message);
-          }
-        } catch (err) {
-          console.warn('Advertencia al registrar notificación de disputa:', err);
-        }
-      }
-      insertedAlerts.push({
-        id: notifId,
-        title: notifTitle,
-        message: disputeMessage,
-        taskId,
-        studentId,
-        recipientId: recId,
-        timestamp: new Date().toISOString(),
-        read: false,
-        isVirtual: false
-      });
-    }
-
-    if (insertedAlerts.length > 0) {
-      setInAppAlerts(current => [...insertedAlerts, ...current]);
-    } else {
-      const fallbackAlerts = recipients.map(recId => ({
-        id: `dispute-${Date.now()}-${recId}`,
-        title: notifTitle,
-        message: disputeMessage,
-        taskId,
-        studentId,
-        recipientId: recId,
-        timestamp: new Date().toISOString(),
-        read: false,
-        isVirtual: false
-      }));
-      setInAppAlerts(current => [...fallbackAlerts, ...current]);
-    }
-
-    await refreshAlerts();
-    return { success: true };
   };
 
   const submitGradeAppeal = useCallback(async ({ taskId, studentId, reason }) => {
@@ -1099,7 +1027,7 @@ export function AppProvider({ children }) {
     broadcastChange('GRADE_APPEAL');
     await refreshAlerts();
     return newAppeal;
-  }, [profileId, refreshAlerts, broadcastChange]);
+  }, [authenticatedRole, profileId, refreshAlerts, broadcastChange]);
 
   const resolveGradeAppeal = useCallback(async ({ appealId, taskId, studentId, decision, respuestaDocente }) => {
     const existingAppeal = appealsRef.current.find(
@@ -1423,32 +1351,49 @@ export function AppProvider({ children }) {
       return [...savedByKey.values(), ...next];
     });
 
-    // Notificación automática por asistencia a clase confirmada (presente)
+    // Notificación de respaldo solo si el trigger de BD (`notificar_asistencia_completa`) no la creó ya
     const presentRecords = payload.filter(r => r.status === 'presente');
-    if (presentRecords.length > 0) {
+    if (presentRecords.length > 0 && supabase) {
       const attendanceNotifs = [];
       for (const rec of presentRecords) {
         const student = studentsRef.current.find(s => s.id === rec.student_id);
         if (!student?.guardianId) continue;
         const subject = subjectsRef.current.find(sb => sb.id === rec.subject_id);
-        const subjectName = subject?.name || 'su clase';
-        const studentFirst = student.name.split(' ')[0];
+        const subjectName = subject?.name || 'la clase';
         const dateFormatted = rec.date || toLocalISODate();
 
         attendanceNotifs.push({
           recipient_id: student.guardianId,
           student_id: rec.student_id,
-          title: `Asistencia a Clase Confirmada: ${studentFirst}`,
-          message: `${studentFirst} asistió puntualmente a su clase de ${subjectName} el día ${dateFormatted}.`,
+          title: 'Asistencia Registrada',
+          message: `El estudiante ${student.name} asistió puntualmente a ${subjectName} el día ${dateFormatted}.`,
           is_read: false
         });
       }
 
       if (attendanceNotifs.length > 0) {
         try {
-          await supabase.from('notificaciones').insert(attendanceNotifs);
+          const presentStudentIds = attendanceNotifs.map(n => n.student_id);
+          const { data: existingNotifs } = await supabase
+            .from('notificaciones')
+            .select('student_id, title')
+            .in('student_id', presentStudentIds)
+            .gte('created_at', new Date(Date.now() - 30000).toISOString());
+
+          const alreadyNotifiedStudents = new Set(
+            (existingNotifs || [])
+              .filter(n => /asistencia/i.test(n.title || ''))
+              .map(n => n.student_id)
+          );
+          const missingNotifs = attendanceNotifs.filter(
+            n => !alreadyNotifiedStudents.has(n.student_id)
+          );
+
+          if (missingNotifs.length > 0) {
+            await supabase.from('notificaciones').insert(missingNotifs);
+          }
         } catch (err) {
-          console.warn('Advertencia al insertar notificaciones de asistencia puntual:', err);
+          console.warn('Advertencia al verificar/insertar notificaciones de asistencia puntual:', err);
         }
       }
     }
@@ -1470,23 +1415,16 @@ export function AppProvider({ children }) {
     }
 
     if (supabase) {
-      try {
-        await supabase
-          .from('asignaciones_docentes')
-          .delete()
-          .eq('class_group_id', courseId)
-          .eq('subject_id', subjectId);
-      } catch (err) {
-        console.warn('Aviso al limpiar asignación previa:', err);
-      }
-
       const { error } = await supabase
         .from('asignaciones_docentes')
-        .insert({
-          teacher_id: teacherId,
-          subject_id: subjectId,
-          class_group_id: courseId
-        });
+        .upsert(
+          {
+            teacher_id: teacherId,
+            subject_id: subjectId,
+            class_group_id: courseId
+          },
+          { onConflict: 'class_group_id,subject_id' }
+        );
       if (error) throw error;
     }
 
@@ -1509,7 +1447,7 @@ export function AppProvider({ children }) {
     await loadData();
   };
 
-  const removeAcademicAssignment = async ({ courseId, subjectId, teacherId, assignmentId }) => {
+  const removeAcademicAssignment = async ({ courseId, subjectId, assignmentId }) => {
     if (supabase) {
       let query = supabase.from('asignaciones_docentes').delete();
       if (assignmentId) {
@@ -1540,6 +1478,23 @@ export function AppProvider({ children }) {
     const { error } = await query;
     if (error) throw error;
     await loadData();
+  };
+
+  const saveCourseScheduleConfig = async (courseId, scheduleConfig) => {
+    if (!courseId || !scheduleConfig) return;
+    setGrades(prev => prev.map(g => (g.id === courseId ? { ...g, scheduleConfig } : g)));
+    if (!supabase) return;
+    try {
+      const { error } = await supabase
+        .from('cursos')
+        .update({ schedule_config: scheduleConfig })
+        .eq('id', courseId);
+      if (error) {
+        console.warn('Advertencia al guardar schedule_config en cursos (se mantiene en localStorage):', error.message);
+      }
+    } catch (err) {
+      console.warn('Error al sincronizar schedule_config en Supabase:', err);
+    }
   };
 
   const removeCourse = async courseId => {
@@ -1593,7 +1548,6 @@ export function AppProvider({ children }) {
 
     const payload = {
       name: trimmedName,
-      short_name: subjectData.shortName?.trim() || trimmedName,
       icon: subjectData.icon || 'BookOpen',
       color: subjectData.color || 'purple'
     };
@@ -1792,7 +1746,7 @@ export function AppProvider({ children }) {
     });
   };
 
-  return <AppContext.Provider value={{ currentRole: authenticatedRole, isLoading, isReady, loadError, salones, grados, grades, subjects, teachers, guardians, students, schedule, rawHorarios, tasks, attendances, teacherAssignments, teacherClassesMap, gradingSettings, activeTeacherId, setActiveTeacherId, activeStudentId, setActiveStudentId, guardianSection, setGuardianSection, teacherSection, setTeacherSection, adminSection, setAdminSection, navigateAdmin, activeTeacher, activeStudent, inAppAlerts, unreadAlertsForActiveStudent, unreadAlertsCount: unreadAlertsForActiveStudent, markAlertAsRead, markAllAlertsAsRead, refreshAlerts, reloadAcademicData, createTask, updateStudentGrade, saveGradesBatch, disputeGrade, submitGradeAppeal, resolveGradeAppeal, appeals, activeDeepLink, triggerDeepLink, clearDeepLink, notifyGuardian, confirmReadNotification, saveAttendance, saveAttendanceBatch, assignTeacherToCourse, removeAcademicAssignment, saveSalon, removeSalon, saveGrado, removeGrado, saveCourse, removeCourse, saveSubject, removeSubject, saveTeacherSubjects, saveScheduleBlock, deleteScheduleBlock, saveStudent, removeStudent, saveProfile, removeProfile, saveGradingSettings, loadData }}>{children}</AppContext.Provider>;
+  return <AppContext.Provider value={{ currentRole: authenticatedRole, isLoading, isReady, loadError, salones, grados, grades, subjects, teachers, guardians, students, schedule, rawHorarios, tasks, attendances, teacherAssignments, teacherClassesMap, gradingSettings, activeTeacherId, setActiveTeacherId, activeStudentId, setActiveStudentId, guardianSection, setGuardianSection, teacherSection, setTeacherSection, adminSection, setAdminSection, navigateAdmin, activeTeacher, activeStudent, inAppAlerts, unreadAlertsForActiveStudent, unreadAlertsCount: unreadAlertsForActiveStudent, markAlertAsRead, markAllAlertsAsRead, refreshAlerts, reloadAcademicData, createTask, updateStudentGrade, saveGradesBatch, submitGradeAppeal, resolveGradeAppeal, appeals, activeDeepLink, triggerDeepLink, clearDeepLink, notifyGuardian, confirmReadNotification, saveAttendance, saveAttendanceBatch, assignTeacherToCourse, removeAcademicAssignment, saveSalon, removeSalon, saveGrado, removeGrado, saveCourse, saveCourseScheduleConfig, removeCourse, saveSubject, removeSubject, saveTeacherSubjects, saveScheduleBlock, deleteScheduleBlock, saveStudent, removeStudent, saveProfile, removeProfile, saveGradingSettings, loadData }}>{children}</AppContext.Provider>;
 }
 
 // eslint-disable-next-line react-refresh/only-export-components
