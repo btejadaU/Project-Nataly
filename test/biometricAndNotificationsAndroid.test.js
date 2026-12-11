@@ -13,7 +13,8 @@ import {
   shouldOfferBiometricEnrollment,
   setPendingBiometricCredentials,
   consumePendingBiometricCredentials,
-  clearPendingBiometricCredentials
+  clearPendingBiometricCredentials,
+  verifyAndSaveBiometricCredentials
 } from '../src/services/biometricAuth.js';
 import {
   shouldPromptNotificationPermissionForRole,
@@ -134,7 +135,7 @@ describe('Android Hybrid Biometrics & Notification Permissions Engine', () => {
 
   it('6. Security Modal UI: includes interactive biometric switch for Android and Exclusivo de la App badge for Web', () => {
     const modalSource = fs.readFileSync(
-      path.resolve('src/components/profile/UserProfileSettingsModal.jsx'),
+      path.resolve('src/components/perfil/ModalConfiguracionPerfil.jsx'),
       'utf8'
     );
 
@@ -170,6 +171,118 @@ describe('Android Hybrid Biometrics & Notification Permissions Engine', () => {
 
     assert.ok(mainActivityJava.includes('registerPlugin(NativeNotificationPlugin.class)'));
     assert.ok(mainActivityJava.includes('registerPlugin(NativeBiometricPlugin.class)'));
+  });
+
+  it('8. Biometric activation requires owner verification BEFORE saving credentials', async () => {
+    const callOrder = [];
+    const savedPayloads = [];
+
+    const result = await verifyAndSaveBiometricCredentials(
+      { role: 'guardian', identifier: '1020304050', password: 'MiClaveSegura123' },
+      { title: 'Confirmar huella' },
+      {
+        verifyFn: async (opts) => {
+          callOrder.push(`verify:${opts.title}`);
+          return { verified: true, cancelled: false, lockedOut: false };
+        },
+        saveFn: async (payload) => {
+          callOrder.push('save');
+          savedPayloads.push(payload);
+          return true;
+        }
+      }
+    );
+
+    assert.equal(result.activated, true);
+    assert.equal(result.verified, true);
+    assert.deepEqual(callOrder, ['verify:Confirmar huella', 'save']);
+    assert.deepEqual(savedPayloads, [
+      { role: 'guardian', identifier: '1020304050', password: 'MiClaveSegura123' }
+    ]);
+  });
+
+  it('9. Biometric activation NEVER saves credentials when owner verification fails or is cancelled', async () => {
+    let saveCalled = false;
+
+    const failedRes = await verifyAndSaveBiometricCredentials(
+      { role: 'teacher', identifier: '80012345', password: 'ClaveDocente123' },
+      {},
+      {
+        verifyFn: async () => ({ verified: false, cancelled: false, lockedOut: false }),
+        saveFn: async () => {
+          saveCalled = true;
+          return true;
+        }
+      }
+    );
+    assert.equal(failedRes.activated, false);
+    assert.equal(failedRes.verified, false);
+    assert.equal(failedRes.cancelled, false);
+    assert.equal(saveCalled, false);
+
+    const cancelledRes = await verifyAndSaveBiometricCredentials(
+      { role: 'teacher', identifier: '80012345', password: 'ClaveDocente123' },
+      {},
+      {
+        verifyFn: async () => ({ verified: false, cancelled: true, lockedOut: false }),
+        saveFn: async () => {
+          saveCalled = true;
+          return true;
+        }
+      }
+    );
+    assert.equal(cancelledRes.activated, false);
+    assert.equal(cancelledRes.cancelled, true);
+    assert.equal(saveCalled, false);
+  });
+
+  it('10. Biometric activation rejects incomplete credentials without prompting or saving', async () => {
+    let verifyCalled = false;
+    let saveCalled = false;
+
+    const res = await verifyAndSaveBiometricCredentials(
+      { role: 'guardian', identifier: '', password: 'abc' },
+      {},
+      {
+        verifyFn: async () => {
+          verifyCalled = true;
+          return { verified: true };
+        },
+        saveFn: async () => {
+          saveCalled = true;
+          return true;
+        }
+      }
+    );
+
+    assert.equal(res.activated, false);
+    assert.equal(res.reason, 'invalid_credentials');
+    assert.equal(verifyCalled, false);
+    assert.equal(saveCalled, false);
+  });
+
+  it('11. NativeBiometricPlugin and all 3 enrollment flows enforce verifyIdentity before saving', () => {
+    const biometricJava = fs.readFileSync(
+      path.resolve('android/app/src/main/java/com/example/app/NativeBiometricPlugin.java'),
+      'utf8'
+    );
+    assert.ok(biometricJava.includes('@PluginMethod'));
+    assert.ok(biometricJava.includes('public void verifyIdentity(final PluginCall call)'));
+    assert.ok(biometricJava.includes('BiometricPrompt'));
+    assert.ok(biometricJava.includes('onAuthenticationSucceeded'));
+
+    const enrollmentFiles = [
+      'src/context/AppContext.jsx',
+      'src/components/auth/FirstTimePasswordModal.jsx',
+      'src/components/perfil/ModalConfiguracionPerfil.jsx'
+    ];
+    for (const relPath of enrollmentFiles) {
+      const source = fs.readFileSync(path.resolve(relPath), 'utf8');
+      assert.ok(
+        source.includes('verifyAndSaveBiometricCredentials'),
+        `${relPath} debe usar verifyAndSaveBiometricCredentials para validar al dueño antes de guardar`
+      );
+    }
   });
 });
 

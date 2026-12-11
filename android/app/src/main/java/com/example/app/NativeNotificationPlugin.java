@@ -69,6 +69,20 @@ public class NativeNotificationPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void isPushConfigured(PluginCall call) {
+        Context context = getContext();
+        JSObject ret = new JSObject();
+        if (context == null) {
+            ret.put("configured", false);
+            call.resolve(ret);
+            return;
+        }
+        int resId = context.getResources().getIdentifier("google_app_id", "string", context.getPackageName());
+        ret.put("configured", resId != 0);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
     public void checkPermission(PluginCall call) {
         Context context = getContext();
         JSObject ret = new JSObject();

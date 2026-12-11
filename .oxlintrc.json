@@ -1,5 +1,6 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "ignorePatterns": ["src/wasm/**"],
   "plugins": ["react", "oxc"],
   "env": {
     "browser": true,

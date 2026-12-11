@@ -1,15 +1,15 @@
 import React, { Suspense, lazy } from 'react';
 import { AppProvider, useApp } from './context/AppContext';
 import { AuthProvider, useAuth } from './context/AuthContext';
-import AppShell from './components/AppShell';
+import ContenedorPrincipal from './components/ContenedorPrincipal';
 import LoginPage from './components/auth/LoginPage';
 import FirstTimePasswordModal from './components/auth/FirstTimePasswordModal';
 import { useAppUpdate } from './services/versionChecker';
 
 // Cada rol solo descarga el código de su propio panel.
-const AdminDashboard = lazy(() => import('./components/admin/AdminDashboard'));
-const TeacherDashboard = lazy(() => import('./components/teacher/TeacherDashboard'));
-const GuardianDashboard = lazy(() => import('./components/guardian/GuardianDashboard'));
+const PanelAdmin = lazy(() => import('./components/admin/PanelAdmin'));
+const PanelDocente = lazy(() => import('./components/docente/PanelDocente'));
+const PanelAcudiente = lazy(() => import('./components/acudiente/PanelAcudiente'));
 
 function MainContent() {
   const { currentRole, isReady, loadError, loadData } = useApp();
@@ -31,9 +31,9 @@ function MainContent() {
   return (
     <div className="space-y-6 sm:space-y-8 w-full overflow-hidden">
       <Suspense fallback={<p className="py-10 text-center text-sm font-semibold text-slate-600">Cargando panel...</p>}>
-        {currentRole === 'admin' && <AdminDashboard />}
-        {currentRole === 'teacher' && <TeacherDashboard />}
-        {currentRole === 'guardian' && <GuardianDashboard />}
+        {currentRole === 'admin' && <PanelAdmin />}
+        {currentRole === 'teacher' && <PanelDocente />}
+        {currentRole === 'guardian' && <PanelAcudiente />}
       </Suspense>
     </div>
   );
@@ -56,7 +56,7 @@ function AuthenticatedApp() {
 
   return (
     <AppProvider>
-      <AppShell><MainContent /></AppShell>
+      <ContenedorPrincipal><MainContent /></ContenedorPrincipal>
     </AppProvider>
   );
 }

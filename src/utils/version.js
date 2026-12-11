@@ -1,5 +1,5 @@
 // Versión actual instalada en el dispositivo
-export const CURRENT_VERSION = '0.1.14';
+export const CURRENT_VERSION = '0.1.17';
 
 function parseVersion(version) {
   return String(version)

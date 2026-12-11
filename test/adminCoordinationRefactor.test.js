@@ -425,8 +425,8 @@ describe('Admin Coordination & Schedule Collision Engine', () => {
     const stats = fs.statSync(publicLogoPath);
     assert.ok(stats.size > 0, 'public/logo.png must not be empty');
 
-    // 2. Validar que AdminDashboard.jsx renderiza el colibrí con las clases y estilos requeridos
-    const adminDashboardSource = fs.readFileSync(path.resolve('src/components/admin/AdminDashboard.jsx'), 'utf-8');
+    // 2. Validar que PanelAdmin.jsx renderiza el colibrí con las clases y estilos requeridos
+    const adminDashboardSource = fs.readFileSync(path.resolve('src/components/admin/PanelAdmin.jsx'), 'utf-8');
     
     // Debe usar /logo.png
     assert.ok(adminDashboardSource.includes('src="/logo.png"'), 'AdminDashboard must use /logo.png as watermark source');
@@ -447,14 +447,15 @@ describe('Admin Coordination & Schedule Collision Engine', () => {
     const fs = await import('node:fs');
     const path = await import('node:path');
 
-    const bannerSource = fs.readFileSync(path.resolve('src/components/admin/AdminBanner.jsx'), 'utf-8');
-    const dashboardSource = fs.readFileSync(path.resolve('src/components/admin/AdminDashboard.jsx'), 'utf-8');
-    const appShellSource = fs.readFileSync(path.resolve('src/components/AppShell.jsx'), 'utf-8');
-    const academicSource = fs.readFileSync(path.resolve('src/components/admin/AcademicLoadManagement.jsx'), 'utf-8');
-    const managementSource = fs.readFileSync(path.resolve('src/components/admin/AdminManagement.jsx'), 'utf-8');
-    const scheduleSource = fs.readFileSync(path.resolve('src/components/admin/WeeklyScheduleEditor.jsx'), 'utf-8');
+    const bannerSource = fs.readFileSync(path.resolve('src/components/admin/BannerAdmin.jsx'), 'utf-8');
+    const dashboardSource = fs.readFileSync(path.resolve('src/components/admin/PanelAdmin.jsx'), 'utf-8');
+    const appShellSource = fs.readFileSync(path.resolve('src/components/ContenedorPrincipal.jsx'), 'utf-8');
+    const academicSource = fs.readFileSync(path.resolve('src/components/admin/GestionCargaAcademica.jsx'), 'utf-8');
+    const teacherSource = fs.readFileSync(path.resolve('src/components/admin/GestionDocentes.jsx'), 'utf-8');
+    const managementSource = fs.readFileSync(path.resolve('src/components/admin/GestionAdministrativa.jsx'), 'utf-8');
+    const scheduleSource = fs.readFileSync(path.resolve('src/components/admin/EditorHorarioSemanal.jsx'), 'utf-8');
 
-    // 1. AdminBanner.jsx contiene el botón Volver, badge responsive debajo del subtítulo en móvil y BannerTabs en 1 fila
+    // 1. BannerAdmin.jsx contiene el botón Volver, badge responsive debajo del subtítulo en móvil y PestanasBanner en 1 fila
     assert.ok(bannerSource.includes('<span>Volver</span>'), 'AdminBanner must render compact Volver label');
     assert.ok(bannerSource.includes('aria-label="Volver al panel principal"'), 'AdminBanner must preserve accessible back label');
     assert.ok(bannerSource.includes("navigateAdmin('hub')"), 'AdminBanner must navigate back to hub');
@@ -463,7 +464,7 @@ describe('Admin Coordination & Schedule Collision Engine', () => {
       'AdminBanner must render mobile category pill below subtitle'
     );
     assert.ok(bannerSource.includes('hidden lg:flex'), 'AdminBanner must show capsule badge on right in desktop');
-    assert.ok(bannerSource.includes('export function BannerTabs'), 'AdminBanner must export BannerTabs');
+    assert.ok(bannerSource.includes('export function PestanasBanner'), 'AdminBanner must export PestanasBanner');
     assert.ok(bannerSource.includes('whitespace-nowrap'), 'BannerTabs must prevent multi-row wrapping on mobile');
 
     // 2. AdminDashboard eliminó la barra blanca externa de migas de pan
@@ -474,6 +475,7 @@ describe('Admin Coordination & Schedule Collision Engine', () => {
     const expectedModules = [
       'Salones y Cursos',
       'Plan de Estudios',
+      'Planta Docente',
       'Asignación Académica',
       'Horario Escolar',
       'Comunidad Familiar'
@@ -483,8 +485,9 @@ describe('Admin Coordination & Schedule Collision Engine', () => {
       assert.ok(appShellSource.includes(`label: '${moduleName}'`), `AppShell must include nav item '${moduleName}'`);
     }
 
-    // 4. Todos los módulos usan AdminBanner y reubicaciones solicitadas
-    assert.ok(academicSource.includes('<AdminBanner'), 'AcademicLoadManagement must use AdminBanner');
+    // 4. Todos los módulos usan BannerAdmin y reubicaciones solicitadas
+    assert.ok(academicSource.includes('<BannerAdmin'), 'AcademicLoadManagement must use BannerAdmin');
+    assert.ok(teacherSource.includes('<BannerAdmin') && teacherSource.includes('title="Planta Docente"'), 'TeacherManagement must use BannerAdmin with title Planta Docente');
     assert.ok(managementSource.includes('title="Salones y Cursos"'), 'Salones section must use AdminBanner');
     assert.ok(managementSource.includes('title="Plan de Estudios"'), 'Plan de Estudios section must use AdminBanner');
     assert.ok(managementSource.includes('title="Comunidad Familiar"'), 'Familia section must use AdminBanner');
@@ -497,7 +500,7 @@ describe('Admin Coordination & Schedule Collision Engine', () => {
     const fs = await import('node:fs');
     const path = await import('node:path');
 
-    const managementSource = fs.readFileSync(path.resolve('src/components/admin/AdminManagement.jsx'), 'utf-8');
+    const managementSource = fs.readFileSync(path.resolve('src/components/admin/GestionAdministrativa.jsx'), 'utf-8');
 
     // 1. El contador "Mostrando X de Y alumnos" fue eliminado
     assert.ok(!managementSource.includes('Mostrando {filteredStudents.length} de {students.length} alumnos'), 'Student counter text must be removed');

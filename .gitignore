@@ -22,3 +22,11 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Firebase / Google Cloud private credentials
+*firebase-adminsdk*.json
+service-account*.json
+
+# Rust WASM build artifacts
+rust-core/target/
+rust-core/pkg/

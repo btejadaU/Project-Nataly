@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "246043164716",
+    "project_id": "nataly-fdc66",
+    "storage_bucket": "nataly-fdc66.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:246043164716:android:632a8d89f0838bd2545189",
+        "android_client_info": {
+          "package_name": "com.example.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBGD_3Ry2tCZrvyVbZjVYMLYmzB6Y-nHus"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

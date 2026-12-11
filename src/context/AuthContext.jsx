@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import { setCancelledBiometricInSession } from '../services/biometricAuth';
+import { deactivateCurrentPushDevice } from '../services/mobileNotifications';
 import {
   ANDROID_LIFECYCLE_EVENT,
   INACTIVITY_CHECK_INTERVAL,
@@ -53,12 +54,6 @@ async function showInactivityNotice() {
     icon: 'warning',
     timer: 4000,
     showConfirmButton: false,
-    customClass: {
-      popup: 'dark-swal',
-      title: 'dark-swal-title',
-      htmlContainer: 'dark-swal-content'
-    },
-    buttonsStyling: false,
   });
 }
 
@@ -517,9 +512,10 @@ export function AuthProvider({ children }) {
     return { success: true };
   };
 
-  const signOut = () => {
+  const signOut = async () => {
     clearLastActivityTimestamp();
     setCancelledBiometricInSession(false);
+    await deactivateCurrentPushDevice({ supabaseClient: supabase });
     return supabase?.auth.signOut();
   };
 

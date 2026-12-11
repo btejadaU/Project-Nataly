@@ -26,7 +26,7 @@ test('inferNotificationType: identifies LECTURA_CONFIRMADA from confirmation not
 });
 
 test('TeacherDashboard: deep-linking opens TeacherGradingModal and sets highlightedStudentId on LECTURA_CONFIRMADA', () => {
-  const dashboardPath = path.resolve(__dirname, '../src/components/teacher/TeacherDashboard.jsx');
+  const dashboardPath = path.resolve(__dirname, '../src/components/docente/PanelDocente.jsx');
   const content = fs.readFileSync(dashboardPath, 'utf-8');
 
   assert.equal(
@@ -47,7 +47,7 @@ test('TeacherDashboard: deep-linking opens TeacherGradingModal and sets highligh
 });
 
 test('TeacherGradingModal: displays accepted grades counter, Nota aceptada badge, and highlighted student row', () => {
-  const modalPath = path.resolve(__dirname, '../src/components/teacher/TeacherGradingModal.jsx');
+  const modalPath = path.resolve(__dirname, '../src/components/docente/ModalCalificacionDocente.jsx');
   const content = fs.readFileSync(modalPath, 'utf-8');
 
   assert.equal(

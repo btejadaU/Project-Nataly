@@ -45,13 +45,6 @@ async function promptInstallReadyModal(filePath) {
     confirmButtonText: 'Volver a abrir instalador',
     allowOutsideClick: false,
     allowEscapeKey: false,
-    customClass: {
-      popup: 'dark-swal',
-      title: 'dark-swal-title',
-      htmlContainer: 'dark-swal-content',
-      confirmButton: 'primary-btn dark-swal-confirm',
-    },
-    buttonsStyling: false,
   });
 
   if (res.isConfirmed) {
@@ -89,13 +82,6 @@ async function downloadWithNativeManager(urlActualizacion) {
         confirmButtonText: 'Abrir ajustes',
         allowOutsideClick: false,
         allowEscapeKey: false,
-        customClass: {
-          popup: 'dark-swal',
-          title: 'dark-swal-title',
-          htmlContainer: 'dark-swal-content',
-          confirmButton: 'primary-btn dark-swal-confirm',
-        },
-        buttonsStyling: false,
       });
 
       if (askPerm.isConfirmed) {
@@ -171,13 +157,6 @@ export async function downloadAndInstallApk(urlActualizacion) {
       confirmButtonText: 'Entendido',
       allowOutsideClick: false,
       allowEscapeKey: false,
-      customClass: {
-        popup: 'dark-swal',
-        title: 'dark-swal-title',
-        htmlContainer: 'dark-swal-content',
-        confirmButton: 'primary-btn dark-swal-confirm',
-      },
-      buttonsStyling: false,
     });
     return;
   }
@@ -187,12 +166,12 @@ export async function downloadAndInstallApk(urlActualizacion) {
     title: 'Descargando actualización...',
     html: `
       <div style="margin-top: 14px; text-align: left;">
-        <div style="background: rgba(148, 163, 184, 0.18); height: 12px; border-radius: 999px; overflow: hidden; position: relative;">
-          <div id="swal-progress-bar" style="height: 100%; width: 0%; background: linear-gradient(135deg, #7c3aed, #ec4899); border-radius: 999px; transition: width 0.15s ease;"></div>
+        <div style="background: #e2e8f0; height: 12px; border-radius: 999px; overflow: hidden; position: relative;">
+          <div id="swal-progress-bar" style="height: 100%; width: 0%; background: linear-gradient(135deg, #7c3aed, #6d28d9); border-radius: 999px; transition: width 0.15s ease;"></div>
         </div>
         <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 10px;">
-          <p id="swal-progress-text" style="font-size: 13px; color: #94a3b8; font-weight: 500; margin: 0;">Iniciando descarga...</p>
-          <span id="swal-progress-percent" style="font-size: 13px; color: #a78bfa; font-weight: 700; margin: 0;">0%</span>
+          <p id="swal-progress-text" style="font-size: 13px; color: #475569; font-weight: 500; margin: 0;">Iniciando descarga...</p>
+          <span id="swal-progress-percent" style="font-size: 13px; color: #6d28d9; font-weight: 700; margin: 0;">0%</span>
         </div>
       </div>
     `,
@@ -202,12 +181,6 @@ export async function downloadAndInstallApk(urlActualizacion) {
     didOpen: () => {
       Swal.showLoading();
     },
-    customClass: {
-      popup: 'dark-swal',
-      title: 'dark-swal-title',
-      htmlContainer: 'dark-swal-content',
-    },
-    buttonsStyling: false,
   });
 
   try {
@@ -329,13 +302,6 @@ export async function downloadAndInstallApk(urlActualizacion) {
         confirmButtonText: 'Aceptar',
         allowOutsideClick: false,
         allowEscapeKey: false,
-        customClass: {
-          popup: 'dark-swal',
-          title: 'dark-swal-title',
-          htmlContainer: 'dark-swal-content',
-          confirmButton: 'primary-btn dark-swal-confirm',
-        },
-        buttonsStyling: false,
       });
     }
   } catch (err) {
@@ -348,13 +314,6 @@ export async function downloadAndInstallApk(urlActualizacion) {
       allowOutsideClick: false,
       allowEscapeKey: false,
       showCancelButton: false,
-      customClass: {
-        popup: 'dark-swal',
-        title: 'dark-swal-title',
-        htmlContainer: 'dark-swal-content',
-        confirmButton: 'primary-btn dark-swal-confirm',
-      },
-      buttonsStyling: false,
     });
 
     if (retry.isConfirmed) {
@@ -375,13 +334,6 @@ export async function showMandatoryUpdateModal(config) {
     allowOutsideClick: false,
     allowEscapeKey: false,
     showCancelButton: false,
-    customClass: {
-      popup: 'dark-swal',
-      title: 'dark-swal-title',
-      htmlContainer: 'dark-swal-content',
-      confirmButton: 'primary-btn dark-swal-confirm',
-    },
-    buttonsStyling: false,
   });
 
   if (result.isConfirmed) {

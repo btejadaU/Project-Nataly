@@ -360,7 +360,7 @@ test('gradeAppeals: mergeAppeals deduplicates synthetic local appeal-... IDs whe
 });
 
 test('GuardianAppealResolutionModal: uses clean white standard header without green top gradient', () => {
-  const modalPath = path.resolve(__dirname, '../src/components/guardian/GuardianAppealResolutionModal.jsx');
+  const modalPath = path.resolve(__dirname, '../src/components/acudiente/ModalResolucionApelacion.jsx');
   const content = fs.readFileSync(modalPath, 'utf-8');
 
   assert.equal(content.includes('from-emerald-600'), false, 'Should not have green top header gradient');
@@ -369,7 +369,7 @@ test('GuardianAppealResolutionModal: uses clean white standard header without gr
 });
 
 test('GuardianDashboard: replaces confetti with Swal confirmation prompt and Aceptó la nota message', () => {
-  const dashboardPath = path.resolve(__dirname, '../src/components/guardian/GuardianDashboard.jsx');
+  const dashboardPath = path.resolve(__dirname, '../src/components/acudiente/PanelAcudiente.jsx');
   const content = fs.readFileSync(dashboardPath, 'utf-8');
 
   assert.equal(content.includes('canvas-confetti'), false, 'Should not import or use canvas-confetti');

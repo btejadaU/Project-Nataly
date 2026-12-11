@@ -5,6 +5,11 @@
  * Soporta jornada dinámica, bloques base de 1 hora, recesos flexibles
  * y absorción de tiempo para mantener las horas en punto cerradas.
  */
+import {
+  isRustCoreReady,
+  tryGenerateScheduleTimelineWithRustSync,
+  tryCheckScheduleCollisionWithRustSync
+} from '../services/rustCoreBridge.js';
 
 export const START_HOUR_OPTIONS = [
   { value: '06:00', label: '06:00 AM' },
@@ -52,6 +57,17 @@ export function doTimeRangesOverlap(startA, endA, startB, endB) {
  * @returns {Array} timeline - Lista ordenada de franjas horarias y recesos
  */
 export function generateScheduleTimeline(startHour = '07:00', totalSlots = 6, breaks = []) {
+  if (isRustCoreReady()) {
+    const rustResult = tryGenerateScheduleTimelineWithRustSync({
+      startHour,
+      totalSlots,
+      breaks
+    });
+    if (rustResult !== undefined) {
+      return rustResult;
+    }
+  }
+
   const startMinutes = timeToMinutes(startHour);
   const timeline = [];
 
@@ -156,6 +172,21 @@ export function checkScheduleCollision({
   salones = [],
   editingBlockId = null
 }) {
+  if (isRustCoreReady()) {
+    const rustResult = tryCheckScheduleCollisionWithRustSync({
+      blockData,
+      allBlocks,
+      activeCourse,
+      courses,
+      subjects,
+      salones,
+      editingBlockId
+    });
+    if (rustResult !== undefined) {
+      return rustResult;
+    }
+  }
+
   if (!blockData || blockData.blockType === 'break') return null;
   if (!blockData.dayOfWeek || !blockData.startTime || !blockData.endTime) return null;
 

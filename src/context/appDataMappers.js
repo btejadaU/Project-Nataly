@@ -479,6 +479,19 @@ export function buildAppData(raw, options = {}) {
         readAlertIds: options.readAlertIds || new Set()
       });
 
+  const weeklyHoursMap = options.weeklyHoursByKey || {};
+  const normalizedAssignments = assignmentRows.map(item => {
+    const key = `${item.class_group_id}:${item.subject_id}`;
+    const resolvedHours = Math.max(
+      1,
+      Math.min(20, Number(item.weekly_hours ?? weeklyHoursMap[key] ?? 2) || 2)
+    );
+    return {
+      ...item,
+      weekly_hours: resolvedHours
+    };
+  });
+
   return {
     salones: raw.salones || [],
     grados: raw.grados || [],
@@ -493,7 +506,7 @@ export function buildAppData(raw, options = {}) {
     tasks,
     alerts,
     attendances: raw.asistencias || [],
-    teacherAssignments: assignmentRows,
+    teacherAssignments: normalizedAssignments,
     gradingSettings: raw.configuracionCalificaciones
       ? { format: raw.configuracionCalificaciones.format, passingValue: raw.configuracionCalificaciones.passing_value }
       : null

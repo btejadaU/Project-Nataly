@@ -138,6 +138,116 @@ export async function authenticateWithBiometrics({
   return credentials;
 }
 
+/**
+ * Solicita verificación biométrica real del propietario del dispositivo sin exponer credenciales.
+ */
+export async function verifyBiometricIdentity({
+  title = 'Confirmar huella dactilar',
+  subtitle = 'Verifica tu huella para activar el ingreso biométrico',
+  negativeButtonText = 'Cancelar',
+} = {}) {
+  if (!isNativeAndroidPlatform()) {
+    return {
+      verified: false,
+      cancelled: false,
+      lockedOut: false,
+      reason: 'not_native',
+    };
+  }
+
+  try {
+    const res = await NativeBiometric.verifyIdentity({
+      title,
+      subtitle,
+      negativeButtonText,
+    });
+    if (res?.verified) {
+      return {
+        verified: true,
+        cancelled: false,
+        lockedOut: false,
+      };
+    }
+    return {
+      verified: false,
+      cancelled: false,
+      lockedOut: false,
+      reason: 'verification_failed',
+    };
+  } catch (err) {
+    const code = String(err?.code ?? '');
+    const message = String(err?.message || err || '');
+    const cancelled = code === '10' || code === '13' || /cancel|negative/i.test(message);
+    const lockedOut =
+      code === '7' || code === '9' || /lock|demasiados intentos|too many attempts/i.test(message);
+    return {
+      verified: false,
+      cancelled,
+      lockedOut,
+      code,
+      message,
+    };
+  }
+}
+
+/**
+ * Verifica primero la identidad biométrica del propietario y solo entonces
+ * guarda las credenciales cifradas en Android Keystore.
+ */
+export async function verifyAndSaveBiometricCredentials(credentials, promptOptions = {}, deps = {}) {
+  const cleanRole = String(credentials?.role || '').trim();
+  const cleanIdentifier = String(credentials?.identifier || '').trim();
+  const cleanPassword = String(credentials?.password || '');
+
+  if (!cleanRole || !cleanIdentifier || !cleanPassword) {
+    return {
+      activated: false,
+      verified: false,
+      cancelled: false,
+      lockedOut: false,
+      reason: 'invalid_credentials',
+    };
+  }
+
+  const verifyFn = deps.verifyFn || verifyBiometricIdentity;
+  const saveFn = deps.saveFn || saveBiometricCredentials;
+
+  const verification = await verifyFn(promptOptions);
+  if (!verification?.verified) {
+    return {
+      activated: false,
+      verified: false,
+      cancelled: Boolean(verification?.cancelled),
+      lockedOut: Boolean(verification?.lockedOut),
+      reason: verification?.cancelled ? 'cancelled' : 'verification_failed',
+      message: verification?.message || '',
+    };
+  }
+
+  const saved = await saveFn({
+    role: cleanRole,
+    identifier: cleanIdentifier,
+    password: cleanPassword,
+  });
+
+  if (saved) {
+    return {
+      activated: true,
+      verified: true,
+      cancelled: false,
+      lockedOut: false,
+    };
+  }
+
+  return {
+    activated: false,
+    verified: true,
+    cancelled: false,
+    lockedOut: false,
+    reason: 'save_failed',
+  };
+}
+
 export function hasDeclinedBiometricPrompt(storage = globalThis?.localStorage) {
   try {
     return storage?.getItem(BIOMETRIC_OPTOUT_KEY) === 'true';

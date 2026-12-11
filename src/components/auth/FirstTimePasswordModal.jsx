@@ -5,6 +5,7 @@ import { useAuth } from '../../context/AuthContext';
 import {
   checkBiometricStatus,
   saveBiometricCredentials,
+  verifyAndSaveBiometricCredentials,
   shouldOfferBiometricEnrollment,
   setDeclinedBiometricPrompt,
   clearPendingBiometricCredentials
@@ -94,23 +95,45 @@ export default function FirstTimePasswordModal() {
           confirmButtonText: 'Activar huella',
           cancelButtonText: 'Ahora no',
           allowOutsideClick: false,
-          allowEscapeKey: false,
-          customClass: {
-            popup: 'dark-swal',
-            title: 'dark-swal-title',
-            htmlContainer: 'dark-swal-content',
-            confirmButton: 'primary-btn dark-swal-confirm',
-            cancelButton: 'dark-swal-cancel'
-          },
-          buttonsStyling: false
+          allowEscapeKey: false
         });
 
         if (askBio.isConfirmed) {
-          await saveBiometricCredentials({
-            role: profile.role,
-            identifier: userIdentifier,
-            password: newPassword
-          });
+          const bioResult = await verifyAndSaveBiometricCredentials(
+            {
+              role: profile.role,
+              identifier: userIdentifier,
+              password: newPassword
+            },
+            {
+              title: 'Confirmar tu huella',
+              subtitle: 'Verifica tu huella para activar el ingreso biométrico'
+            }
+          );
+
+          if (bioResult.activated) {
+            await Swal.fire({
+              title: '¡Huella dactilar activada!',
+              text: 'Tu contraseña se actualizó y tu huella quedó vinculada para próximos ingresos.',
+              icon: 'success',
+              confirmButtonText: 'Ir al inicio de sesión',
+              timer: 3000,
+              timerProgressBar: true,
+              allowOutsideClick: false,
+              allowEscapeKey: false
+            });
+          } else {
+            await Swal.fire({
+              title: 'Contraseña actualizada',
+              text: bioResult.cancelled
+                ? 'No se completó la verificación de huella. El ingreso biométrico no fue activado; inicia sesión con tu nueva contraseña.'
+                : 'La huella no coincidió con el propietario del dispositivo, así que el ingreso biométrico no fue activado. Inicia sesión con tu nueva contraseña.',
+              icon: 'info',
+              confirmButtonText: 'Ir al inicio de sesión',
+              allowOutsideClick: false,
+              allowEscapeKey: false
+            });
+          }
         } else if (askBio.dismiss === Swal.DismissReason.cancel) {
           setDeclinedBiometricPrompt(true);
         }
@@ -124,15 +147,7 @@ export default function FirstTimePasswordModal() {
           timer: 3500,
           timerProgressBar: true,
           allowOutsideClick: false,
-          allowEscapeKey: false,
-          customClass: {
-            popup: 'dark-swal',
-            title: 'dark-swal-title',
-            htmlContainer: 'dark-swal-content',
-            confirmButton: 'primary-btn dark-swal-confirm',
-            cancelButton: 'dark-swal-cancel'
-          },
-          buttonsStyling: false
+          allowEscapeKey: false
         });
       }
 

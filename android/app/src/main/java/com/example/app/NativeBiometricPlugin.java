@@ -263,6 +263,67 @@ public class NativeBiometricPlugin extends Plugin {
         call.resolve(ret);
     }
 
+    private BiometricPrompt.PromptInfo buildPromptInfo(String title, String subtitle, String negativeButtonText) {
+        return new BiometricPrompt.PromptInfo.Builder()
+            .setTitle(title)
+            .setSubtitle(subtitle)
+            .setAllowedAuthenticators(
+                BiometricManager.Authenticators.BIOMETRIC_STRONG
+                    | BiometricManager.Authenticators.BIOMETRIC_WEAK
+            )
+            .setNegativeButtonText(negativeButtonText)
+            .build();
+    }
+
+    @PluginMethod
+    public void verifyIdentity(final PluginCall call) {
+        final FragmentActivity activity = getActivity();
+        final Context context = getContext();
+        if (activity == null || context == null) {
+            call.reject("Actividad no disponible");
+            return;
+        }
+
+        if (!canUseBiometrics(context)) {
+            call.reject("Biometría no disponible o no configurada en este dispositivo");
+            return;
+        }
+
+        final String title = call.getString("title", "Confirmar huella dactilar");
+        final String subtitle = call.getString("subtitle", "Verifica tu huella para activar el ingreso biométrico");
+        final String negativeButtonText = call.getString("negativeButtonText", "Cancelar");
+
+        activity.runOnUiThread(() -> {
+            Executor executor = ContextCompat.getMainExecutor(context);
+            BiometricPrompt biometricPrompt = new BiometricPrompt(
+                activity,
+                executor,
+                new BiometricPrompt.AuthenticationCallback() {
+                    @Override
+                    public void onAuthenticationError(int errorCode, @NonNull CharSequence errString) {
+                        super.onAuthenticationError(errorCode, errString);
+                        call.reject(errString.toString(), String.valueOf(errorCode));
+                    }
+
+                    @Override
+                    public void onAuthenticationSucceeded(@NonNull BiometricPrompt.AuthenticationResult result) {
+                        super.onAuthenticationSucceeded(result);
+                        JSObject ret = new JSObject();
+                        ret.put("verified", true);
+                        call.resolve(ret);
+                    }
+
+                    @Override
+                    public void onAuthenticationFailed() {
+                        super.onAuthenticationFailed();
+                    }
+                }
+            );
+
+            biometricPrompt.authenticate(buildPromptInfo(title, subtitle, negativeButtonText));
+        });
+    }
+
     @PluginMethod
     public void authenticateAndGetCredentials(final PluginCall call) {
         final FragmentActivity activity = getActivity();
@@ -325,17 +386,7 @@ public class NativeBiometricPlugin extends Plugin {
                 }
             );
 
-            BiometricPrompt.PromptInfo promptInfo = new BiometricPrompt.PromptInfo.Builder()
-                .setTitle(title)
-                .setSubtitle(subtitle)
-                .setAllowedAuthenticators(
-                    BiometricManager.Authenticators.BIOMETRIC_STRONG
-                        | BiometricManager.Authenticators.BIOMETRIC_WEAK
-                )
-                .setNegativeButtonText("Usar contraseña")
-                .build();
-
-            biometricPrompt.authenticate(promptInfo);
+            biometricPrompt.authenticate(buildPromptInfo(title, subtitle, "Usar contraseña"));
         });
     }
 }

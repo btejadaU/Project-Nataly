@@ -1,0 +1,20 @@
+[package]
+name = "nataly-rust-core"
+version = "0.1.0"
+edition = "2021"
+description = "Motor híbrido Rust/WASM para horarios escolares sin cruces y boletines PDF vectoriales en Project Nataly"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wasm-bindgen = "0.2"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+png = "0.17"
+miniz_oxide = "0.8"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
